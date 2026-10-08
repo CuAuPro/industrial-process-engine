@@ -5,12 +5,18 @@ import random
 import time
 from dataclasses import dataclass
 from typing import Iterator
+from industrial_process_engine import ProductFieldRegistry
 
 from .common import PublishedMessage, mqtt_client
 
 PROCESS_TOPIC = "demo/cnc/process"
 ENTER_TOPIC = "demo/cnc/product/enter"
 EXIT_TOPIC = "demo/cnc/product/exit"
+
+product_fields = ProductFieldRegistry()
+product_fields.input("expected_duration_s", output_type="double", capture="start", summary=False,
+                     semantic={"unit": "s", "category": "context", "stale_after_ms": None})
+product_fields.input("recipe_id", output_type="symbol", capture="start", summary=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,14 +52,17 @@ class DiscreteCncSimulator:
                     "Timestamp": self.timestamp_ms, "SpindleLoad": round(load, 3),
                     "Temperature": round(temperature, 3),
                     "OilPressure": round(oil_pressure, 3),
+                    "CycleElapsedS": (sample + 1) * self.settings.interval_s,
                 }, self.timestamp_ms)
                 self._advance()
             yield self._product(EXIT_TOPIC, product_id)
             self._advance()
 
     def _product(self, topic: str, product_id: str) -> PublishedMessage:
+        context = {"recipe_id": "demo-machining", "expected_duration_s":
+                   (self.settings.samples_per_part + 1) * self.settings.interval_s} if topic == ENTER_TOPIC else {}
         return PublishedMessage(
-            topic, {"Timestamp": self.timestamp_ms, "ProductId": product_id},
+            topic, {"Timestamp": self.timestamp_ms, "ProductId": product_id, "context": context},
             self.timestamp_ms,
         )
 

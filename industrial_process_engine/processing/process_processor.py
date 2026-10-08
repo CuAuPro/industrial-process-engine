@@ -59,13 +59,21 @@ class ProcessProcessor(
         self.model_controller = create_model_controller(config.process)
         self.service_state = ServiceState.STARTING
         self.signal_state: dict[str, SignalValue] = {}
+        self.observed_signals: set[str] = set()
         self.current_product: ProductContext | None = None
         self.current_products: tuple[ProductContext, ...] = ()
         self.position = (
             PositionTracker(config.position, config.speed_unit)
             if config.position is not None else None
         )
-        self.derived_signals = DerivedSignalEngine(derived_signals, config.signal_names)
+        self.derived_signals = DerivedSignalEngine(
+            derived_signals, config.signal_names, stale_after_ms=config.process.stale_after_ms,
+            stale_overrides={
+                name: signal.semantic.stale_after_ms
+                for name, signal in {**config.mapping_by_name, **dict(derived_signals or {})}.items()
+                if signal.semantic and "stale_after_ms" in signal.semantic.model_fields_set
+            },
+        )
         derived_variables = self._spatial_derived_variables()
         aggregation_variables = [*config.aggregation_variables, *derived_variables]
         self._validate_output_variables(
@@ -85,7 +93,8 @@ class ProcessProcessor(
         self.process_time_aggregator = (
             ProcessTimeAggregator(
                 config.process_id, time_variables, time_stream.interval_s or 1.0,
-                time_stream.stale_after_ms, time_stream.when,
+                time_stream.stale_after_ms, time_stream.when, time_stream.hold_after_s,
+                stale_overrides=self.derived_signals.stale_overrides,
             ) if time_stream.enabled else None
         )
         self.spatial_enabled = bool(

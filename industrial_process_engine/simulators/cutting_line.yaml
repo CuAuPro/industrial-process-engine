@@ -10,6 +10,8 @@ service:
 process:
   id: CUTTING_LINE_DEMO
   model: transformation
+  product_kind: material  # Product identity type, e.g. coil, piece or slab.
+
 mqtt:
   enabled: true
   payload_format: flat

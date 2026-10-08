@@ -16,6 +16,17 @@ from .conversion import coerce_signal_value
 log = logging.getLogger(__name__)
 
 
+def _subscription_log_filter(record: logging.LogRecord) -> bool:
+    if record.levelno == logging.INFO and str(record.msg).startswith("Publish callback called with result:"):
+        record.levelno = logging.DEBUG
+        record.levelname = "DEBUG"
+        return logging.getLogger(record.name).isEnabledFor(logging.DEBUG)
+    return True
+
+
+logging.getLogger("asyncua.common.subscription").addFilter(_subscription_log_filter)
+
+
 class OpcUaClient:
     """Persistent OPC UA datasource with subscriptions and explicit batch reads."""
 
@@ -44,6 +55,7 @@ class OpcUaClient:
         self._supervisor: threading.Thread | None = None
         self.connected = False
         self.last_error: str | None = None
+        self.dropped_count = 0
 
     def start(self) -> None:
         if self._supervisor and self._supervisor.is_alive():
@@ -148,6 +160,7 @@ class OpcUaClient:
                 for interval, entries in groups.items():
                     results = self._subscription.subscribe_data_change(
                         [node for _, node in entries], sampling_interval=interval,
+                        queuesize=self.config.queue_size,
                     )
                     result_list = results if isinstance(results, list) else [results]
                     for (mapping, _), result in zip(entries, result_list, strict=False):
@@ -242,6 +255,7 @@ class OpcUaClient:
         try:
             self.output.put_nowait(SignalBatch((update,), timestamp_ms, "opcua", "subscription"))
         except queue.Full:
+            self.dropped_count += 1
             log.exception("Could not enqueue OPC UA update for %s", mapping.name)
 
     def _subscription_status(self, status: Any) -> None:
@@ -279,6 +293,7 @@ class OpcUaClient:
                 ("OPC UA connection lost; subscribed signals invalidated",),
             ))
         except queue.Full:
+            self.dropped_count += 1
             log.exception("Could not enqueue OPC UA disconnect invalidation")
 
     def _from_data_value(

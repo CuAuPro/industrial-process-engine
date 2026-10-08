@@ -11,6 +11,20 @@ service:
 process:
   id: CONTINUOUS_LINE_DEMO
   model: continuous
+  product_kind: coil  # Product identity type, e.g. coil, piece or slab.
+  recipe_id:  # Optional recipe identity from a registered product field or signal.
+    kind: field  # field = registered per-product field; signal = mapped/derived value (default).
+    name: recipe_id  # Existing normalized signal name or registered product field name.
+  progress:  # Optional progress/ETA; absent or invalid inputs report unavailable.
+    basis: distance  # distance | time | count: quantity used to measure completion.
+    unit: m  # m for distance, s for time; a quantity label for count.
+    target:  # Expected total quantity; alternatively use a positive target_value.
+      kind: field  # field = registered per-product field; signal = mapped/derived value (default).
+      name: expected_length_m  # Existing normalized signal name or registered product field name.
+    rate:  # Current throughput binding for ETA; time defaults to 1 second/second.
+      name: speed  # Existing normalized signal name or registered product field name.
+    rate_unit: m/min  # m/s | m/min for distance; count/s | count/min for count.
+
 mqtt:
   enabled: true
   payload_format: value_array
@@ -23,6 +37,10 @@ opcua:
 questdb:
   enabled: false
 mappings:
+  - {source: mqtt, topic: demo/continuous-line/process, id: ExpectedLengthM, name: expected_length_m, type: float, unit: m}
+  - {source: mqtt, topic: demo/continuous-line/process, id: RecipeId, name: recipe_id, type: string}
+  - {source: mqtt, topic: demo/continuous-line/process, id: EntryProductId, name: entry_coil, type: string, semantic: {category: context}}
+  - {source: mqtt, topic: demo/continuous-line/process, id: ExitProductId, name: exit_coil, type: string, semantic: {category: context}}
   - source: mqtt
     topic: demo/continuous-line/process
     id: PositionM
@@ -90,10 +108,9 @@ spatial:
   origin: process_entry
   line_length_m: 25.0
   stations:
-    brush_1:
-      offset_m: 6.0
-    brush_2:
-      offset_m: 12.0
+    brush_1: {offset_m: 6.0}
+    brush_2: {offset_m: 12.0}
+
 tracking:
   source: direct
   signal: position
@@ -109,6 +126,7 @@ streams:
     axis: distance
     interval_m: 1.0
     stale_after_ms: 2000
+
   process_data_time:
     enabled: true
     interval_s: 5.0

@@ -19,6 +19,7 @@ class MqttInput:
         self.output = output
         self.connected = False
         self.last_error: str | None = None
+        self.dropped_count = 0
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=config.mqtt.client_id)
         if config.mqtt.username:
             self.client.username_pw_set(config.mqtt.username, config.mqtt.password)
@@ -60,5 +61,8 @@ class MqttInput:
             item = self.adapter.parse(message.topic, message.payload)
             if item is not None:
                 self.output.put_nowait(item)
-        except (ValueError, queue.Full):
+        except queue.Full:
+            self.dropped_count += 1
+            log.exception("Could not accept MQTT message on %s", message.topic)
+        except ValueError:
             log.exception("Could not accept MQTT message on %s", message.topic)

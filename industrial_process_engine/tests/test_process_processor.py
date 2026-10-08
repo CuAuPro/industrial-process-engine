@@ -116,9 +116,9 @@ def test_failed_end_snapshot_invalidates_value_but_still_completes(config_factor
 def test_product_is_streamed_completed_and_queryable(config_factory):
     processor, store = build_processor(config_factory(), config_factory.sqlite_path)
     processor.handle(update("position", 100, 0))
-    processor.handle(update("product_id", "P-1", 1))
-    processor.handle(ProcessEvent(EventType.PROCESS_START, 2))
-    processor.handle(update("temperature", 800, 3))
+    processor.handle(update("product_id", "P-1", 0))
+    processor.handle(ProcessEvent(EventType.PROCESS_START, 0))
+    processor.handle(update("temperature", 800, 0))
     processor.handle(update("position", 101.2, 1000))
     active = store.get_latest_product("TEST_LINE", "P-1")
     assert len(active["windows"]) == 1

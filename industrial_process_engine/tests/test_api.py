@@ -44,7 +44,7 @@ def test_health_status_and_queued_control(config_factory):
         assert status["uptime_s"] >= 0
         assert status["production_state"] == "IDLE"
         assert status["in_process_product_count"] == 0
-        assert status["metrics"] == {}
+        assert set(status["context"]) == {"product_id"}
         assert client.get("/api/v1/runs/current").status_code == 404
         assert client.get("/api/v1/processes/current").status_code == 404
         assert client.post("/api/v1/control/pause").status_code == 202
@@ -57,33 +57,41 @@ def test_health_status_and_queued_control(config_factory):
         runtime.graceful_shutdown()
 
 
-def test_status_metrics_alias_units_and_bad_quality(config_factory):
+def test_status_reuses_published_context_quality_units_and_freshness(config_factory):
     raw = config_factory().model_dump()
     raw["mappings"][1]["unit"] = "°C"
-    raw["status"] = {"metrics": {"temperature_live": "temperature", "lot": "product_id"}}
+    for mapping in raw["mappings"]:
+        if mapping["name"] in {"temperature", "product_id"}:
+            mapping["semantic"] = {"category": "context"}
     config = type(config_factory()).model_validate(raw)
     runtime = ProcessEngine(config, sqlite_path=config_factory.sqlite_path)
     runtime.store.initialize()
     runtime.processor.start()
-
-    assert runtime.status()["metrics"] == {
-        "temperature_live": {"value": None, "unit": "°C"},
-        "lot": {"value": None},
+    runtime._inputs_initialized.set()
+    assert runtime.status()["context"] == {}
+    runtime.operational.restore()
+    runtime.operational.refresh(1000)
+    assert runtime.status()["context"]["temperature"]["quality"] == "MISSING"
+    runtime.processor.handle(SignalUpdate("temperature", 850.0, True, 1000, "temp", "test"))
+    runtime.processor.handle(SignalUpdate("product_id", "COIL-1", True, 1000, "pid", "test"))
+    runtime.operational.refresh(1000)
+    assert runtime.status()["context"] == {
+        name: runtime.snapshot().readings[name].model_dump() for name in runtime.operational.catalog.context_signals
     }
-    runtime.processor.handle(SignalUpdate("temperature", 850.0, True, 1, "temp", "test"))
-    runtime.processor.handle(SignalUpdate("product_id", "COIL-1", True, 1, "pid", "test"))
-    assert runtime.status()["metrics"] == {
-        "temperature_live": {"value": 850.0, "unit": "°C"},
-        "lot": {"value": "COIL-1"},
-    }
-    runtime.processor.handle(SignalUpdate("temperature", None, False, 2, "temp", "test"))
-    assert runtime.status()["metrics"]["temperature_live"]["value"] is None
+    assert runtime.status()["context"]["temperature"]["value"] == 850.0
+    assert runtime.status()["context"]["temperature"]["unit"] == "°C"
+    runtime.operational.refresh(10000)
+    assert runtime.status()["context"]["temperature"]["quality"] == "STALE"
+    assert runtime.status()["context"]["temperature"]["value"] is None
+    runtime.processor.handle(SignalUpdate("temperature", None, False, 11000, "temp", "test"))
+    runtime.operational.refresh(11000)
+    assert runtime.status()["context"]["temperature"]["quality"] == "INVALID"
 
 
 def test_status_counts_draining_products_as_processing(config_factory):
     raw = config_factory().model_dump()
     raw["spatial"] = {
-        "origin": "entry", "line_length_m": 5.0, "stations": {},
+        "origin": "entry", "line_length_m": 5.0,
     }
     config = type(config_factory()).model_validate(raw)
     runtime = ProcessEngine(config, sqlite_path=config_factory.sqlite_path)
@@ -150,6 +158,7 @@ def test_local_storage_reset_requires_paused_idle_service_and_recreates_tables(c
         expected_tables = {
             "product_data", "process_data_time", "product_summary", "product_relation",
             "process_run", "checkpoint", "process_time_checkpoint", "signal_state", "event_log",
+            "operational_event", "operational_metadata", "operational_presence", "operational_condition",
         }
         with runtime.store.connection() as db:
             tables = {
@@ -158,7 +167,9 @@ def test_local_storage_reset_requires_paused_idle_service_and_recreates_tables(c
                 ).fetchall()
             }
             assert tables == expected_tables
-            assert all(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0 for table in tables)
+            assert db.execute("SELECT count(*) FROM operational_metadata").fetchone()[0] == 2
+            assert all(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
+                       for table in tables - {"operational_metadata"})
 
         client.post("/api/v1/control/resume")
         runtime.queue.join()

@@ -28,12 +28,14 @@ def test_demo_runner_resolves_every_packaged_configuration():
         assert set(demo_extensions(demo)) == {
             "derived_signals", "product_fields", "hooks", "consumption_metrics",
         }
+        engine = ProcessEngine(load_config(path), **demo_extensions(demo))
+        assert engine.operational.catalog.contract_version == "1.0"
 
 
 def test_discrete_cnc_simulator_creates_one_summary_per_part(tmp_path, monkeypatch):
     config = load_config("industrial_process_engine/simulators/discrete_cnc.yaml")
     monkeypatch.setattr(ProcessProcessor, "_now", staticmethod(lambda: 1_000))
-    engine = ProcessEngine(config, sqlite_path=str(tmp_path / "cnc.db"))
+    engine = ProcessEngine(config, sqlite_path=str(tmp_path / "cnc.db"), **demo_extensions("cnc"))
     engine.store.initialize()
     engine.processor.start()
     for message in DiscreteCncSimulator(

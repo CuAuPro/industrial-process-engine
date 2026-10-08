@@ -138,12 +138,19 @@ class TrackingCoordinator:
         )
 
     def _uses_segment_reset(self) -> bool:
+        if self.config.streams.product_data.segment_signal:
+            return True
         return bool(
             self.position is not None
             and self.config.position is not None
             and self.config.position.reset_scope == "segment"
             and self.config.position.segment_signal
         )
+
+    def _segment_signal_name(self) -> str | None:
+        if self.config.position is not None:
+            return self.config.position.segment_signal
+        return self.config.streams.product_data.segment_signal
 
     def _reject_oversized_forward_jump(
         self, accepted: list[SignalUpdate], prior_values: dict[str, SignalValue | None],
@@ -272,9 +279,12 @@ class TrackingCoordinator:
     def _register_segment_signal(self, update: SignalUpdate) -> None:
         if not self.current_product or self.product_rebase_pending:
             return
-        assert self.config.position is not None
         self.pending_segment_signal_timestamp_ms = update.timestamp_ms
         self.pending_segment_signal_value = update.value
+        if self.config.position is None:
+            self._pause_current_segment(update.timestamp_ms, f"signal {update.name} changed")
+            self._start_next_segment(update.timestamp_ms, None)
+            return
         if self.config.position.segment_start == "position_reset":
             if self.pending_segment_reset_timestamp_ms is not None:
                 self._start_next_segment(
@@ -380,8 +390,7 @@ class TrackingCoordinator:
             return 1
         value = self.pending_segment_signal_value
         if value is None:
-            assert self.config.position is not None
-            signal = self.signal_state.get(self.config.position.segment_signal or "")
+            signal = self.signal_state.get(self._segment_signal_name() or "")
             value = signal.value if signal and signal.quality else self.last_segment_signal_value
         try:
             segment_no = int(value)
@@ -392,7 +401,9 @@ class TrackingCoordinator:
     def _log_segment_waiting(self, timestamp_ms: int) -> None:
         if not self.current_product:
             return
-        waiting_for = "position reset" if self.pending_segment_reset_timestamp_ms is None else "segment signal"
+        waiting_for = "valid new segment signal" if self.config.position is None else (
+            "position reset" if self.pending_segment_reset_timestamp_ms is None else "segment signal"
+        )
         self.store.log_event(
             timestamp_ms, self.config.process_id, "SEGMENT_WAITING",
             f"Segment transition waiting for {waiting_for}",

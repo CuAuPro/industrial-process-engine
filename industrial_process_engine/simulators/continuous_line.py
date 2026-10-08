@@ -21,6 +21,8 @@ EVENT_TOPIC = "demo/continuous-line/events"
 # main.py without importing production-specific hooks or coil fields.
 derived_signals = DerivedSignalRegistry()
 product_fields = ProductFieldRegistry()
+product_fields.input("expected_length_m", from_signal="expected_length_m", output_type="double", capture="start", summary=False)
+product_fields.input("recipe_id", from_signal="recipe_id", output_type="symbol", capture="start", summary=False)
 AppHooks = ProcessHooks
 hooks = AppHooks()
 
@@ -55,11 +57,14 @@ class ContinuousLineSimulator:
         self.electrical_power_kw = 0.0
         self.natural_gas_flow_m3_h = 0.0
         self.process_sample_no = 0
+        self.entry_product_id = ""
+        self.exit_product_id = ""
 
     def messages(self) -> Iterator[PublishedMessage]:
         step_m = self.settings.speed_m_min / 60 * self.settings.interval_s
         for number in range(1, self.settings.products + 1):
             product_id = self._product_id(number)
+            self.entry_product_id = product_id
             # The paired YAML uses this reset as PROCESS_START. Product-ID change
             # only closes the preceding run and identifies the pending product.
             yield self._process(0.0, 0.0)
@@ -68,12 +73,14 @@ class ContinuousLineSimulator:
                 EVENT_TOPIC, envelope(self.timestamp_ms, {"ProductId": product_id}),
             )
             self._advance()
+            self.entry_product_id = ""
             product_position_m = 0.0
             while product_position_m < self.settings.product_length_m - 1e-9:
                 movement = min(step_m, self.settings.product_length_m - product_position_m)
                 product_position_m += movement
                 yield self._process(product_position_m, self.settings.speed_m_min)
                 self._advance()
+            self.exit_product_id = product_id
             yield self._process(product_position_m, 0.0)
             self._advance()
             yield PublishedMessage(
@@ -134,6 +141,10 @@ class ContinuousLineSimulator:
             18.0 + sum(set_loads) * 0.06 if moving else 0.0
         )
         return PublishedMessage(PROCESS_TOPIC, envelope(self.timestamp_ms, {
+            "ExpectedLengthM": self.settings.product_length_m,
+            "RecipeId": "demo-length",
+            "EntryProductId": self.entry_product_id,
+            "ExitProductId": self.exit_product_id,
             "PositionM": round(position_m, 4),
             "SpeedMMin": round(speed_m_min, 4),
             **brush_values,

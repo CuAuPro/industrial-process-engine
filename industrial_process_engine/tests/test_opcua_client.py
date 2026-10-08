@@ -56,7 +56,8 @@ class FakeSubscription:
         self.handler = handler
         self.groups = []
 
-    def subscribe_data_change(self, nodes, sampling_interval):
+    def subscribe_data_change(self, nodes, sampling_interval, queuesize):
+        self.queue_size = queuesize
         self.groups.append(([node.nodeid.to_string() for node in nodes], sampling_interval))
 
 
@@ -215,18 +216,48 @@ def test_bad_node_status_is_returned_without_reusing_an_old_value():
     assert batch.errors and batch.errors[0].startswith("grade:")
 
 
+def test_nonfinite_numbers_and_null_identity_are_invalid_inputs():
+    for value, target in ((float("nan"), "float"), (float("inf"), "float"), (None, "string")):
+        client, _ = make_client([mapping("signal", "ns=2;s=Signal", target)],
+                              {"ns=2;s=Signal": data_value(value)})
+        batch = client.read_many(("signal",))
+        assert batch.updates[0].quality is False
+        assert batch.updates[0].value is None
+        assert batch.errors
+
+
+def test_subscription_payload_logging_is_debug_only(caplog):
+    import logging
+
+    logger = logging.getLogger("asyncua.common.subscription")
+    with caplog.at_level(logging.INFO, logger=logger.name):
+        logger.info("Publish callback called with result: %s", "payload")
+        logger.info("Subscription created %s", 1)
+        logger.warning("Connection warning")
+    assert "payload" not in caplog.text
+    assert "Subscription created" in caplog.text
+    assert "Connection warning" in caplog.text
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG, logger=logger.name):
+        logger.info("Publish callback called with result: %s", "payload")
+    assert caplog.records[0].levelno == logging.DEBUG
+    assert "payload" in caplog.text
+
+
 def test_subscription_groups_sampling_intervals_and_injects_updates():
+    assert OpcUaConfig().sampling_interval_ms == 1000
     output = queue.Queue()
     mappings = [
         mapping("speed", "ns=2;s=Speed", sampling_interval_ms=50),
         mapping("position", "ns=2;s=Position"),
         mapping("recipe", "ns=2;s=Recipe", "string", subscribe=False),
     ]
-    config = OpcUaConfig(enabled=True, publishing_interval_ms=200, sampling_interval_ms=500)
+    config = OpcUaConfig(enabled=True, publishing_interval_ms=200, sampling_interval_ms=500, queue_size=10)
     client, fake = make_client(mappings, {}, output, config)
     with client._lock:
         client._connect_locked()
     assert fake.subscription.groups == [(["ns=2;s=Speed"], 50.0), (["ns=2;s=Position"], 500.0)]
+    assert fake.subscription.queue_size == 10
     notification = SimpleNamespace(monitored_item=SimpleNamespace(Value=data_value(12.5)))
     fake.subscription.handler.datachange_notification(FakeNode("ns=2;s=Speed"), 12.5, notification)
     batch = output.get_nowait()

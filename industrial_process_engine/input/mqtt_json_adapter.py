@@ -128,8 +128,11 @@ class MqttJsonAdapter:
         ):
             raise ValueError("ParentProductIds must be an array of strings")
         parent_ids = tuple(parent_id.strip() for parent_id in raw_parent_ids if parent_id.strip())
+        context = raw.get("context", {})
+        if not isinstance(context, dict):
+            raise ValueError("product context must be an object")
         return ProcessEvent(
-            event_type, timestamp, product_id, source="mqtt",
+            event_type, timestamp, product_id, context=context, source="mqtt",
             parent_product_ids=parent_ids,
         )
 

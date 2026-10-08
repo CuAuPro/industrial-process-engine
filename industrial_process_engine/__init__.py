@@ -20,6 +20,10 @@ from industrial_process_engine.processing.consumption import (
     ConsumptionMetric, ConsumptionMetricRegistry,
 )
 from industrial_process_engine.units import MeasurementUnit
+from industrial_process_engine.semantic import (
+    PresentProduct, PresenceUpdate, ProcessCatalog, ProcessSnapshot,
+    ValueBinding,
+)
 
 __version__ = "0.1.0"
 
@@ -31,5 +35,7 @@ __all__ = [
     "ProductCalculationContext", "ProductFieldRegistry", "ProductFieldResult",
     "ProductFieldValue", "ProductSummaryContext", "ProcessStartPreparation", "ProcessEngine",
     "SignalBatch",
+    "PresentProduct", "PresenceUpdate", "ProcessCatalog", "ProcessSnapshot",
+    "ValueBinding",
     "__version__", "create_app", "load_config", "load_env",
 ]

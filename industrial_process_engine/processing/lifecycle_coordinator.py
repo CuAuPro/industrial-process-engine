@@ -475,8 +475,8 @@ class LifecycleCoordinator:
         self.pending_segment_signal_value = None
         self.segment_signal_initialized = False
         self.last_segment_signal_value = None
-        if self._uses_segment_reset() and self.config.position.segment_signal:
-            live_segment = self.signal_state.get(self.config.position.segment_signal)
+        if self._uses_segment_reset() and self._segment_signal_name():
+            live_segment = self.signal_state.get(self._segment_signal_name())
             if live_segment and live_segment.quality:
                 self.segment_signal_initialized = True
                 self.last_segment_signal_value = live_segment.value

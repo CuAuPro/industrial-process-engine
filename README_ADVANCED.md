@@ -272,6 +272,14 @@ can keep downstream attribution active until the material reaches `line_length_m
 
 ### Rolling passes
 
+Execution starts may use a derived `PROCESS_START` lifecycle rule with a
+`product_id.signal` identity binding instead of starting on identity changes.
+Set `only_when_idle: true` on that rule to avoid restarting an active execution
+when metal detection repeats across reversing passes. Segment reset coordination
+accepts either this start rule or `product_id.on_change: PROCESS_START`.
+An edger is equipment used within the PLC rolling pass; it needs no synthetic
+pass number or special first-pass gate.
+
 Rolling is the same continuous model with segment policy:
 
 ```yaml
@@ -651,3 +659,8 @@ Then run the matching publisher from the table in another terminal. Replace
 `continuous-line` with `rolling-mill`, `furnace`, `cnc`, or `cutting-line`. The complete
 copy/paste command list is packaged in
 [`industrial_process_engine/simulators/README.md`](industrial_process_engine/simulators/README.md).
+# Process data contract
+
+The semantic catalog, operational snapshot, locations, conditions, event cursor,
+and optional recipe targets are documented in [PROCESS_CONTRACT.md](PROCESS_CONTRACT.md).
+This contract supplements the diagnostic and lifecycle APIs described below.

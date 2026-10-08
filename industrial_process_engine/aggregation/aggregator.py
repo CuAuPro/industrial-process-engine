@@ -19,9 +19,13 @@ class VariableAccumulator:
     last: Any | None = None
 
     def add(self, value: Any, weight: float, calculation: str) -> None:
+        if value is None:
+            raise ValueError("missing aggregate value")
         numeric_value: float | None = None
         if calculation in {"weighted_mean", "min", "max"}:
             numeric_value = float(value)
+            if not math.isfinite(numeric_value):
+                raise ValueError("non-finite aggregate value")
         if calculation == "weighted_mean":
             assert numeric_value is not None
             self.weighted_sum += numeric_value * weight
@@ -101,13 +105,13 @@ class Aggregator:
         return partial
 
     def start_segment(self, segment_no: int, timestamp_ms: int) -> None:
-        if self.product_id is None or self.mode != "distance":
-            raise RuntimeError("distance product must be active before starting a segment")
+        if self.product_id is None:
+            raise RuntimeError("product must be active before starting a segment")
         self.segment_no = segment_no
         self.segment_active = True
         self.window_no = 0
-        self.axis_position = 0.0
-        self.window_start_axis = 0.0
+        self.axis_position = timestamp_ms / 1000.0 if self.mode == "time" else 0.0
+        self.window_start_axis = self.axis_position
         self.ts_start = timestamp_ms
         self.ts_end = timestamp_ms
         self.window_started_partial = False
@@ -202,7 +206,7 @@ class Aggregator:
             specification = self.specifications[name]
             signal = signals.get(specification.source_name or name)
             holds_until_changed = specification.calculation in {"first", "last"}
-            if signal is None or not signal.quality:
+            if signal is None or not signal.quality or signal.timestamp_ms > start_ts:
                 self.has_gap = True
                 continue
             valid_weight = weight

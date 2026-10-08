@@ -408,11 +408,6 @@ def test_tracking_requires_a_linear_speed_unit(config_factory, unit):
         type(config_factory()).model_validate(raw)
 
 
-def test_status_metric_aliases_must_reference_mapped_signals(config_factory):
-    with pytest.raises(ValidationError, match="unknown signals"):
-        config_factory(status={"metrics": {"speed": "missing"}})
-
-
 def test_time_aggregation_rejects_position_configuration(config_factory):
     raw = config_factory().model_dump()
     raw["streams"]["product_data"] = {

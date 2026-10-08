@@ -45,6 +45,21 @@ def test_derived_signal_is_typed_and_bad_result_invalidates_signal():
     assert invalid.quality is False
 
 
+def test_no_expiry_dependency_still_rejects_future_and_nonfinite_values():
+    signals = DerivedSignalRegistry()
+
+    @signals.register("present", value_type="bool")
+    def present(state, timestamp_ms):
+        return bool(state["identity"].value)
+
+    engine = DerivedSignalEngine(signals, stale_overrides={"identity": None})
+    for value, timestamp in (("FUTURE", 2000), (float("nan"), 0)):
+        result = engine.evaluate({"identity": SignalValue(value, True, timestamp)}, 1000)[0]
+        assert not result.quality and result.value is None
+    result = engine.evaluate({"identity": SignalValue("PLATE", True, -100000)}, 1000)[0]
+    assert result.quality and result.value is True
+
+
 def test_derived_signal_registry_owns_process_aggregation(config_factory):
     signals = DerivedSignalRegistry()
 
@@ -82,9 +97,9 @@ def test_derived_signal_registry_owns_process_aggregation(config_factory):
     processor = ProcessProcessor(config, store, derived_signals=signals)
     processor.start()
     processor.handle(update("position", 10, 0))
-    processor.handle(update("product_id", "DERIVED-1", 1))
-    processor.handle(ProcessEvent(EventType.PROCESS_START, 2))
-    processor.handle(update("temperature", 25, 3))
+    processor.handle(update("product_id", "DERIVED-1", 0))
+    processor.handle(ProcessEvent(EventType.PROCESS_START, 0))
+    processor.handle(update("temperature", 25, 0))
     processor.handle(update("position", 11, 1000))
 
     window = store.get_latest_product("TEST_LINE", "DERIVED-1")["windows"][0]

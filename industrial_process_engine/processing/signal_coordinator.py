@@ -164,7 +164,9 @@ class SignalAggregationCoordinator:
         if product_update is not None and product_id is not None:
             previous_id = self._normalized_product_id(prior_values[product_update.name])
             current_id = self._normalized_product_id(self.signal_state[product_update.name])
-            changed = current_id and current_id != previous_id
+            changed = current_id and current_id != previous_id and (
+                self.current_product is None or current_id != self.current_product.product_id
+            )
             if changed and current_id and self._is_current_provisional():
                 self._bind_current_product(current_id, product_update.timestamp_ms)
             elif previous_id and not current_id and self._is_current_provisional():
@@ -243,7 +245,7 @@ class SignalAggregationCoordinator:
             segment_update = next(
                 (
                     update for update in accepted
-                    if update.name == self.config.position.segment_signal and update.quality
+                    if update.name == self._segment_signal_name() and update.quality
                 ),
                 None,
             )
@@ -254,13 +256,15 @@ class SignalAggregationCoordinator:
             ):
                 self._observe_segment_signal(segment_update)
         if self.config.lifecycle.source in {"derived", "both"}:
-            for event in self.rules.update(self.signal_state, batch.timestamp_ms):
+            for event in self.rules.update(self.signal_state, batch.timestamp_ms,
+                                           process_active=bool(self.current_products) or self.model_controller.active_run_id is not None):
                 self._event(event)
         if self.current_product and batch.timestamp_ms - self.last_checkpoint_ms >= self.CHECKPOINT_INTERVAL_MS:
             self.checkpoint(batch.timestamp_ms)
 
     def _apply_signal_values(self, updates: list[SignalUpdate] | tuple[SignalUpdate, ...]) -> None:
         for update in updates:
+            self.observed_signals.add(update.name)
             self.signal_state[update.name] = SignalValue(update.value, update.quality, update.timestamp_ms)
             if update.name in self.durable_signal_names:
                 self.store.save_signal_state(
@@ -283,7 +287,12 @@ class SignalAggregationCoordinator:
     def _advance_process_time(self, timestamp_ms: int) -> None:
         if self.process_time_aggregator is None:
             return
-        records = self.process_time_aggregator.advance(timestamp_ms, self.signal_state)
+        signals = self.signal_state
+        condition = self.process_time_aggregator.condition
+        if condition is not None:
+            signals = {name: value for name, value in signals.items()
+                       if name not in condition.names or name in self.observed_signals}
+        records = self.process_time_aggregator.advance(timestamp_ms, signals)
         for record in records:
             self.store.persist_process_time(record)
         self.store.save_process_time_checkpoint(

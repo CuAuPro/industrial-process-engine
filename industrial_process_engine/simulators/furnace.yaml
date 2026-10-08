@@ -12,6 +12,19 @@ process:
   model: cycle
   membership: multiple
   close_run: last_product_exit
+  product_kind: slab  # Product identity type, e.g. coil, piece or slab.
+  location_field: location  # Registered product field identifying its logical location.
+  slot_field: slot  # Registered product field identifying its slot within that location.
+  phase:  # Mapped/derived signal describing the local process phase.
+    name: furnace_phase  # Existing normalized signal name or registered product field name.
+  conditions:  # Local warnings; expressions use normalized signal names.
+  - code: demo.furnace_temperature_deviation
+    label: Demonstration furnace temperature deviation  # Display name for this process.
+    when: furnace_temperature_c < temperature_setpoint_c  # Activation expression; missing/stale inputs make the condition UNKNOWN.
+    category: process
+    measurement_ids:  # Catalog measurement IDs relevant to this warning.
+    - furnace_temperature_c
+
 mqtt:
   enabled: true
   payload_format: flat
@@ -34,6 +47,7 @@ mappings:
     topic: demo/furnace/process
     id: FurnaceTemperatureC
     name: furnace_temperature_c
+    unit: °C
     type: float
     outputs:
       product_data: [{name: furnace_temperature_c, calculation: weighted_mean, output_type: double}]
@@ -44,6 +58,7 @@ mappings:
     topic: demo/furnace/process
     id: TemperatureSetpointC
     name: temperature_setpoint_c
+    unit: °C
     type: float
     outputs: {product_data: [{name: temperature_setpoint_c, calculation: weighted_mean, output_type: double}]}
   - source: mqtt
@@ -67,18 +82,21 @@ mappings:
     topic: demo/furnace/process
     id: PieceTemperatureAvgC
     name: piece_temperature_avg_c
+    unit: °C
     type: float
     outputs: {product_data: [{name: piece_temperature_avg_c, calculation: weighted_mean, output_type: double}]}
   - source: mqtt
     topic: demo/furnace/process
     id: PieceTemperatureMinC
     name: piece_temperature_min_c
+    unit: °C
     type: float
     outputs: {product_data: [{name: piece_temperature_min_c, calculation: min, output_type: double}]}
   - source: mqtt
     topic: demo/furnace/process
     id: PieceTemperatureMaxC
     name: piece_temperature_max_c
+    unit: °C
     type: float
     outputs: {product_data: [{name: piece_temperature_max_c, calculation: max, output_type: double}]}
   - source: mqtt
@@ -109,12 +127,14 @@ lifecycle:
   product_topics:
     enter_topic: demo/furnace/product/enter
     exit_topic: demo/furnace/product/exit
+    update_topic: demo/furnace/product/update
     id: ProductId
 streams:
   product_data:
     axis: time
     interval_s: 2.0
     stale_after_ms: 2000
+
   process_data_time:
     enabled: true
     interval_s: 5.0

@@ -22,11 +22,14 @@ from industrial_process_engine.simulators.furnace import (
     PROCESS_TOPIC as FURNACE_PROCESS_TOPIC,
     FurnaceSimulator,
     Settings as FurnaceSettings,
+    product_fields as furnace_product_fields,
+    derived_signals as furnace_derived_signals,
 )
 from industrial_process_engine.simulators.rolling_mill import (
     EVENT_TOPIC,
     PROCESS_TOPIC,
     RollingMillSimulator,
+    derived_signals as rolling_mill_derived_signals,
     Settings as MillSettings,
 )
 
@@ -181,6 +184,7 @@ def test_rolling_mill_demo_completes_three_integrated_passes(tmp_path):
     runtime = ProcessEngine(
         config, sqlite_path=str(tmp_path / "rolling.db"),
         consumption_metrics=rolling_mill_consumption_metrics,
+        derived_signals=rolling_mill_derived_signals,
     )
     runtime.store.initialize()
     runtime.processor.start()
@@ -269,6 +273,8 @@ def test_furnace_yaml_processes_simultaneous_batch_products(tmp_path, monkeypatc
     runtime = ProcessEngine(
         config, sqlite_path=str(tmp_path / "furnace.db"),
         consumption_metrics=furnace_consumption_metrics,
+        product_fields=furnace_product_fields,
+        derived_signals=furnace_derived_signals,
     )
     runtime.store.initialize()
     runtime.processor.start()

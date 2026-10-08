@@ -23,6 +23,21 @@ def test_distance_weighted_average():
     assert records[0].quality == WindowQuality.GOOD
 
 
+def test_future_and_nonfinite_samples_are_gaps_in_product_and_time_windows():
+    from industrial_process_engine.aggregation.process_time import ProcessTimeAggregator
+
+    for value, timestamp in ((900, 2000), (900, 3), (float("nan"), 0), (float("inf"), 0)):
+        product = Aggregator("L", [mean_variable()], "distance", 1, 10000)
+        product.start("RUN", "P", 0)
+        record = product.add_movement(0, 1, 0, 1000, signal(value, timestamp))[0]
+        process = ProcessTimeAggregator("L", [mean_variable()], 1, 10000)
+        process.start(0)
+        timed = process.advance(1000, signal(value, timestamp))[0]
+        for row in (record, timed):
+            assert row.values["temperature"] is None
+            assert row.quality == WindowQuality.DATA_GAP
+
+
 def test_one_update_splits_across_multiple_boundaries():
     agg = Aggregator("L", [mean_variable()], "distance", 1.0, 10_000)
     agg.start("RUN", "P", 0)

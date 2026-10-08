@@ -73,3 +73,14 @@ curl http://127.0.0.1:8000/api/v1/status
 curl http://127.0.0.1:8000/api/v1/products
 curl http://127.0.0.1:8000/api/v1/runs
 ```
+# Operations contract
+
+Every demo exposes `/api/v1/catalog`, `/api/v1/snapshot`, and
+`/api/v1/operational-events`. The continuous line publishes live entry/exit IDs
+under process context and recipe length; the rolling mill publishes tracked products,
+estimated overall pass-count progress and separate current-pass progress/ETA.
+Overall ETA is unavailable without a duration/rate model. CNC publishes a recipe duration and actual elapsed
+samples. The furnace publishes individual slab slot/temperature updates alongside
+shared furnace measurements. The cutting line retains parent/child genealogy.
+Missing targets and stale/stopped inputs produce unavailable estimates. `demo.*`
+conditions use illustrative limits, not production alarm limits.

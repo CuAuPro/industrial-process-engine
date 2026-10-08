@@ -6,14 +6,33 @@ import random
 import time
 from dataclasses import dataclass
 from typing import Iterator, Literal
+from industrial_process_engine import DerivedSignalRegistry, DerivedSignalResult, ProductFieldRegistry
 
 from .common import PublishedMessage, mqtt_client
-from .consumption_metrics import furnace_consumption_metrics as consumption_metrics
+from .consumption_metrics import furnace_consumption_metrics
+
+consumption_metrics = furnace_consumption_metrics
 
 
 PROCESS_TOPIC = "demo/furnace/process"
 ENTER_TOPIC = "demo/furnace/product/enter"
 EXIT_TOPIC = "demo/furnace/product/exit"
+UPDATE_TOPIC = "demo/furnace/product/update"
+product_fields = ProductFieldRegistry()
+product_fields.input("location", output_type="symbol", summary=False, semantic={"stale_after_ms": None})
+product_fields.input("slot", output_type="int", summary=False, semantic={"stale_after_ms": None})
+product_fields.input("piece_temperature_c", output_type="double", summary=False,
+                     semantic={"category": "product", "unit": "°C", "attribution": "direct_product", "stale_after_ms": 2000})
+derived_signals = DerivedSignalRegistry()
+
+
+@derived_signals.register("furnace_phase", value_type="string")
+def furnace_phase(signals, timestamp_ms):
+    soaking = signals.get("soaking")
+    count = signals.get("active_piece_count")
+    if any(value is None or not value.quality for value in (soaking, count)):
+        return DerivedSignalResult(None, False)
+    return "IDLE" if count.value == 0 else "SOAKING" if soaking.value else "HEATING"
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +118,8 @@ class FurnaceSimulator:
                 ) >= self.settings.setpoint_c - self.settings.soak_tolerance_c
                 soaking_s = soaking_s + self.settings.interval_s if at_temperature else 0.0
                 yield self._process_message(soaking=at_temperature)
+                for piece in self.active:
+                    yield self._product_message(UPDATE_TOPIC, piece.product_id)
 
             for piece in tuple(self.active):
                 yield self._product_message(EXIT_TOPIC, piece.product_id)
@@ -124,10 +145,13 @@ class FurnaceSimulator:
                 self._advance_thermal(step_s)
                 elapsed_s += step_s
                 yield self._process_message(soaking=False)
+                for piece in self.active:
+                    yield self._product_message(UPDATE_TOPIC, piece.product_id)
 
             self.push_number += 1
             for piece in self.active:
                 piece.position += 1
+                yield self._product_message(UPDATE_TOPIC, piece.product_id)
             exiting = [
                 piece for piece in self.active
                 if piece.position > self.settings.pusher_capacity
@@ -200,7 +224,12 @@ class FurnaceSimulator:
         return max(heating_demand, holding_demand)
 
     def _product_message(self, topic: str, product_id: str) -> PublishedMessage:
-        return PublishedMessage(topic, {"ProductId": product_id}, self.timestamp_ms)
+        piece = next((piece for piece in self.active if piece.product_id == product_id), None)
+        context = {}
+        if piece and topic in {ENTER_TOPIC, UPDATE_TOPIC}:
+            context = {"location": "process", "slot": piece.position,
+                       "piece_temperature_c": round(piece.temperature_c, 3)}
+        return PublishedMessage(topic, {"ProductId": product_id, "context": context}, self.timestamp_ms)
 
     def _new_piece(self) -> Piece:
         self._id_number += 1

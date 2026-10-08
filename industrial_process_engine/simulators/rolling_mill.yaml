@@ -10,6 +10,35 @@ service:
 process:
   id: ROLLING_MILL_DEMO
   model: continuous
+  product_kind: coil  # Product identity type, e.g. coil, piece or slab.
+  step:  # Binding for current step occurrence, e.g. pass number.
+    name: pass_number  # Existing normalized signal name or registered product field name.
+  step_id: rolling_pass  # Stable identifier for the step type.
+  step_label: Rolling pass  # Display name for the step type.
+  progress:  # Optional progress/ETA; absent or invalid inputs report unavailable.
+    basis: count
+    unit: pass
+    completed: {name: completed_passes}  # Finished passes + current pass distance fraction.
+    target: {name: pass_count}  # Planned total passes; equal weighting, not a time estimate.
+  step_progress:  # Separate progress/ETA for the currently rolling pass.
+    basis: distance  # distance | time | count: quantity used to measure completion.
+    scope: step  # execution (default) | step: this target applies to one pass here.
+    unit: m  # m for distance, s for time; a quantity label for count.
+    completed:  # Binding for completed quantity; default is tracked distance or elapsed time.
+      name: exit_travel_m  # Existing normalized signal name or registered product field name.
+    target:  # Expected total quantity; alternatively use a positive target_value.
+      name: exit_length_m  # Existing normalized signal name or registered product field name.
+    rate:  # Current throughput binding for ETA; time defaults to 1 second/second.
+      name: speed  # Existing normalized signal name or registered product field name.
+    rate_unit: m/min  # m/s | m/min for distance; count/s | count/min for count.
+  conditions:  # Local warnings; expressions use normalized signal names.
+  - code: demo.force_deviation
+    label: Demonstration rolling force deviation  # Display name for this process.
+    category: product
+    when: force_actual > force_set  # Activation expression; missing/stale inputs make the condition UNKNOWN.
+    measurement_ids:  # Catalog measurement IDs relevant to this warning.
+    - force_actual
+
 mqtt:
   enabled: true
   payload_format: flat
@@ -27,18 +56,21 @@ mappings:
     topic: demo/rolling-mill/process
     id: RgcTrfRef
     name: force_set
+    unit: kN
     type: float
     outputs: {product_data: [{name: force_set, calculation: weighted_mean, output_type: double}]}
   - source: mqtt
     topic: demo/rolling-mill/process
     id: RgcTrfAct
     name: force_actual
+    unit: kN
     type: float
     outputs: {product_data: [{name: force_actual, calculation: weighted_mean, output_type: double}]}
   - source: mqtt
     topic: demo/rolling-mill/process
     id: AgcdHEx
     name: thickness_difference
+    unit: mm
     type: float
     outputs: {product_data: [{name: thickness_difference, calculation: weighted_mean, output_type: double}]}
   - source: mqtt
@@ -91,6 +123,7 @@ mappings:
     topic: demo/rolling-mill/process
     id: ExitLengthM
     name: exit_length_m
+    unit: m
     type: float
     outputs: {product_data: [{name: exit_length_m, calculation: last, output_type: double}]}
   - source: mqtt
@@ -103,6 +136,7 @@ mappings:
     topic: demo/rolling-mill/process
     id: ExitTravelM
     name: exit_travel_m
+    unit: m
     type: float
     outputs: {product_data: [{name: exit_travel_m, calculation: last, output_type: double}]}
   - source: mqtt
@@ -160,6 +194,7 @@ streams:
     axis: distance
     interval_m: 1.0
     stale_after_ms: 2000
+
   process_data_time:
     enabled: true
     interval_s: 5.0

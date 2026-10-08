@@ -11,6 +11,13 @@ The engine also writes one `product_summary` row per product and, for transforma
 parent-child `product_relation` rows. SQLite is the durable local source of truth;
 completed records can be synchronized idempotently to QuestDB.
 
+OPC UA subscriptions use `opcua.publishing_interval_ms` and
+`opcua.sampling_interval_ms` (default 1000 ms), with per-mapping
+`sampling_interval_ms` overrides taking precedence over that global setting.
+`opcua.queue_size` requests the notification queue size per monitored item
+(default 1); increase it to retain intermediate detected changes between publish
+cycles. Verify server-revised intervals and capacity before commissioning.
+
 The package is new and intentionally has no compatibility layer for the former project
 name or YAML schema.
 
@@ -29,6 +36,21 @@ industrial-process-engine init my_line
 cd my_line
 python -m venv .venv
 ```
+
+Choose the process model at initialization (`cycle` is the default):
+
+```bash
+industrial-process-engine init my_line --model continuous
+industrial-process-engine init my_cutting_line --model transformation
+industrial-process-engine init my_mill --model continuous --template rolling-mill
+```
+
+The selected starter includes matching mappings, lifecycle/tracking, application
+declarations and a broker-free `tools/synthetic_demo.py`. The rolling-mill example
+adds multiple passes, overall pass-count progress and separate current-pass
+distance progress. Edit `process.product_kind` for the actual material identity
+(for example `plate` for blooming). Templates reuse packaged process examples;
+they do not supply verified plant tag addresses.
 
 Activate the virtual environment (`.venv\Scripts\Activate.ps1` in PowerShell or
 `source .venv/bin/activate` in a Unix shell), then run:
@@ -262,6 +284,7 @@ streams:
     interval_s: 5.0
     stale_after_ms: 2000
     when: "speed > 0"  # optional; omit to store continuously
+    # hold_after_s: 60  # optional tail after the condition becomes false
 
 mappings:
   - {source: mqtt, topic: mill/process, id: Speed, name: speed, type: float, unit: m/min}
@@ -426,6 +449,13 @@ processing is unavailable, otherwise `normal`. Checkpoint-restored runs keep the
 
 ## REST API
 
+Process data consumers use `GET /api/v1/catalog`, `GET /api/v1/snapshot`, and
+`GET /api/v1/operational-events?after=<cursor>`. These expose local product presence,
+measurement semantics and quality, conditions, and optional recipe-based progress
+and ETA. The catalog is generated from existing mappings and registries; physical
+station offsets stay in `spatial.stations`. See
+[Process contract](PROCESS_CONTRACT.md) for configuration and integration.
+
 - `GET /api/v1/status`
 - `GET /api/v1/runs/current`
 - `GET /api/v1/runs`
@@ -438,19 +468,48 @@ processing is unavailable, otherwise `normal`. Checkpoint-restored runs keep the
 
 There are no legacy `/api/v1/processes...` routes.
 
-Configure compact dashboard measurements by mapping a stable status name to an input
-signal. The mapping supplies optional unit metadata:
+Select live process context on existing mapped or derived signals:
 
 ```yaml
-status:
-  metrics:
-    speed: speed
+process:
+  id: LINE_1
+  model: continuous
+  stale_after_ms: 5000  # Shared live-signal freshness default.
+mappings:
+  - {source: mqtt, topic: line, id: Speed, name: speed, type: float,
+     semantic: {category: context}}
 ```
 
-Status includes `observed_ts`, `service_started_ts`, `uptime_s`, `production_state`,
-`in_process_product_count`, and `metrics`. Active and draining products both count as
-`PROCESSING`. A missing or bad-quality signal is returned with `value: null`; `unit` is
-omitted when its mapping has none.
+Change-only identity mappings can use `semantic: {category: context,
+stale_after_ms: null}` to retain state until explicitly replaced or cleared.
+Process-time `when` gates respect these per-signal freshness overrides; numeric
+aggregation still uses the stream timeout. Saved gate inputs must be observed
+again after restart. MQTT acquisition requires explicit clears and complete
+tracking replay; publisher health is separate from broker connectivity.
+
+Snapshot `readings` contains each live signal once, keyed by normalized name,
+with value, observation timestamp, unit and quality. The catalog lists selected
+`context_signals`. Diagnostic `/api/v1/status` selects its `context` from the same
+published readings. Missing, invalid, stale or unavailable readings return null. There
+is no separate status measurement configuration or alias list. Snapshot separates
+`runtime`, `process`, `products`, `readings`, `material_presence` and `conditions`;
+product progress/ETA remains per product and station presence uses product/run
+references. See [the process contract](PROCESS_CONTRACT.md) for the full structure.
+
+PieceID-bound stations also expose `station_observations`.
+Optional `process.stations.<location>.name` sets the catalog location label while
+preserving the location key as the stable station ID in snapshots and events.
+`process.stations.<location>.piece_id` supplies occupancy; optional `measurements`
+groups sensors in the same definition without spatial offsets;
+`coverage_when` supplies verified sensor coverage evidence. Candidate zone IDs
+are separate from confirmed measured plate IDs. Occupancy changes with readings at the transition are saved in the existing
+operational event feed; individual sensor updates remain in snapshots/history; no material-metre
+coordinate is inferred from zone identity. See the process contract for quality,
+attribution and retention rules.
+
+Diagnostic status additionally includes `observed_ts`, `service_started_ts`,
+`uptime_s`, `production_state`, and `in_process_product_count`. Active and draining
+products both count as `PROCESSING` in these diagnostic counters.
 
 ## Shipped simulators
 

@@ -71,11 +71,12 @@ class LifecycleRuleEvaluator:
     def __init__(self, rules: list[RuleConfig]) -> None:
         self._rules = [_RuleState(rule, SafeCondition(rule.when)) for rule in rules]
 
-    def update(self, signal_state: dict[str, SignalValue], timestamp_ms: int) -> list[ProcessEvent]:
+    def update(self, signal_state: dict[str, SignalValue], timestamp_ms: int,
+               process_active: bool = False) -> list[ProcessEvent]:
         values = {name: state.value for name, state in signal_state.items() if state.quality}
         events: list[ProcessEvent] = []
         for rule in self._rules:
-            active = rule.condition.evaluate(values)
+            active = rule.condition.evaluate(values) and not (rule.config.only_when_idle and process_active)
             if not active:
                 rule.candidate_since = None
                 rule.fired = False

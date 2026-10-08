@@ -15,13 +15,18 @@ class ProcessTimeAggregator:
     def __init__(
         self, process_id: str, variables: list[AggregationVariableConfig],
         interval_s: float, stale_after_ms: int, when: str | None = None,
+        hold_after_s: float = 0,
+        stale_overrides: dict[str, int | None] | None = None,
     ) -> None:
         self.process_id = process_id
         self.specifications = {variable.name: variable for variable in variables}
         self.interval_s = interval_s
         self.interval_ms = max(1, round(interval_s * 1000))
         self.stale_after_ms = stale_after_ms
+        self.stale_overrides = stale_overrides or {}
         self.condition = SafeCondition(when) if when else None
+        self.hold_after_ms = round(hold_after_s * 1000)
+        self.active_until_ms: int | None = None
         self.window_start_ms: int | None = None
         self.cursor_ms: int | None = None
         self.started_partial = False
@@ -30,6 +35,7 @@ class ProcessTimeAggregator:
         self.has_gap = False
 
     def start(self, timestamp_ms: int) -> None:
+        self.active_until_ms = None
         self.window_start_ms = timestamp_ms // self.interval_ms * self.interval_ms
         self.cursor_ms = timestamp_ms
         self.started_partial = timestamp_ms != self.window_start_ms
@@ -68,6 +74,7 @@ class ProcessTimeAggregator:
             "started_partial": self.started_partial,
             "has_gap": self.has_gap,
             "active_weight": self.active_weight,
+            "active_until_ms": self.active_until_ms,
             "accumulators": {
                 name: asdict(value) for name, value in self.accumulators.items()
             },
@@ -78,7 +85,9 @@ class ProcessTimeAggregator:
         current_start = now_ms // self.interval_ms * self.interval_ms
         if saved_start != current_start:
             self.start(now_ms)
+            self.active_until_ms = payload.get("active_until_ms")
             return
+        self.active_until_ms = payload.get("active_until_ms")
         self.window_start_ms = int(saved_start)
         # Resume at the current wall clock. The elapsed outage/pause is unknown
         # coverage and must never be integrated using the last signal value.
@@ -95,16 +104,26 @@ class ProcessTimeAggregator:
         ))
 
     def _add_chunk(self, start_ts: int, end_ts: int, signals: dict[str, SignalValue]) -> None:
-        if self.condition is not None and not self.condition.evaluate({
-            name: signal.value for name, signal in signals.items()
-            if signal.quality and end_ts <= signal.timestamp_ms + self.stale_after_ms
-        }):
-            return
+        if self.condition is not None:
+            active = self.condition.evaluate({
+                name: signal.value for name, signal in signals.items()
+                if signal.quality and signal.timestamp_ms <= start_ts
+                and ((timeout := self.stale_overrides.get(name, self.stale_after_ms)) is None
+                     or end_ts <= signal.timestamp_ms + timeout)
+            })
+            if active:
+                self.active_until_ms = end_ts + self.hold_after_ms
+            else:
+                if not self.hold_after_ms:
+                    return
+                end_ts = min(end_ts, self.active_until_ms or start_ts)
+                if end_ts <= start_ts:
+                    return
         weight = (end_ts - start_ts) / 1000.0
         self.active_weight += weight
         for name, specification in self.specifications.items():
             signal = signals.get(specification.source_name or name)
-            if signal is None or not signal.quality:
+            if signal is None or not signal.quality or signal.timestamp_ms > start_ts:
                 self.has_gap = True
                 continue
             if specification.calculation in {"first", "last"}:

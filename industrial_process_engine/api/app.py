@@ -7,6 +7,8 @@ from pydantic import BaseModel, Field
 
 from industrial_process_engine.domain import CommandType, EventType, ProcessEvent, ServiceState
 from industrial_process_engine.engine import ProcessEngine, StorageResetRejected
+from industrial_process_engine.semantic import EventPage, ProcessCatalog, ProcessSnapshot
+from industrial_process_engine.storage.sqlite import EventCursorGap
 
 
 class ProductLifecycleRequest(BaseModel):
@@ -49,6 +51,26 @@ def create_app(engine: ProcessEngine) -> FastAPI:
     @app.get("/api/v1/status")
     def service_status() -> dict[str, object]:
         return engine.status()
+
+    @app.get("/api/v1/catalog", response_model=ProcessCatalog)
+    def catalog() -> ProcessCatalog:
+        return engine.operational.catalog
+
+    @app.get("/api/v1/snapshot", response_model=ProcessSnapshot)
+    def snapshot() -> ProcessSnapshot:
+        try:
+            return engine.snapshot()
+        except RuntimeError as error:
+            raise HTTPException(status_code=503, detail=str(error)) from error
+
+    @app.get("/api/v1/operational-events", response_model=EventPage)
+    def operational_events(after: str | None = None, limit: int = Query(default=100, ge=1, le=1000)):
+        try:
+            return engine.store.operational_events(engine.config.process_id, after, limit)
+        except EventCursorGap as error:
+            raise HTTPException(status_code=409, detail={"code": "CURSOR_GAP", "message": str(error)}) from error
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
 
     @app.get("/api/v1/runs/current")
     def current_run() -> dict[str, object]:

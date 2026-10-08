@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
@@ -10,6 +11,17 @@ from typing import Any, Iterator
 from industrial_process_engine.domain import (
     ProcessTimeRecord, ProductContext, ProductState, SyncState, WindowRecord,
 )
+
+SEMANTIC_EVENTS = {
+    "PROCESS_START", "PROCESS_END", "PROCESS_ABORT", "PROCESS_ROLLOVER",
+    "PRODUCT_ENTER", "PRODUCT_UPDATE", "PRODUCT_EXIT", "PRODUCT_ABORT",
+    "PRODUCT_ID_BOUND", "RECOVERY", "SERVICE_START", "SERVICE_PAUSE",
+    "SERVICE_RESUME", "SERVICE_STOP", "PROCESS_ERROR",
+}
+
+
+class EventCursorGap(ValueError):
+    """Consumer must refresh its snapshot after reset or retention."""
 
 
 class SQLiteStore:
@@ -157,7 +169,25 @@ class SQLiteStore:
                 CREATE INDEX IF NOT EXISTS ix_event_run ON event_log(process_id, run_id, ts DESC);
                 CREATE INDEX IF NOT EXISTS ix_process_time_pending
                     ON process_data_time(process_id,sync_state,ts_start);
+                CREATE TABLE IF NOT EXISTS operational_metadata (
+                    key TEXT PRIMARY KEY, value TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS operational_presence (
+                    process_id TEXT NOT NULL, location_id TEXT NOT NULL, payload TEXT NOT NULL,
+                    PRIMARY KEY(process_id,location_id)
+                );
+                CREATE TABLE IF NOT EXISTS operational_condition (
+                    process_id TEXT NOT NULL, code TEXT NOT NULL, payload TEXT NOT NULL,
+                    PRIMARY KEY(process_id,code)
+                );
+                CREATE TABLE IF NOT EXISTS operational_event (
+                    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                    process_id TEXT NOT NULL, timestamp_ms INTEGER NOT NULL,
+                    code TEXT NOT NULL, run_id TEXT, product_id TEXT, details TEXT NOT NULL
+                );
             """)
+            db.execute("INSERT OR IGNORE INTO operational_metadata VALUES('storage_id',?)", (uuid.uuid4().hex,))
+            db.execute("INSERT OR IGNORE INTO operational_metadata VALUES('retained_after','0')")
     def reset(self) -> None:
         """Drop and recreate every local service table."""
         with self.connection() as db:
@@ -173,6 +203,10 @@ class SQLiteStore:
                     DROP TABLE IF EXISTS process_time_checkpoint;
                     DROP TABLE IF EXISTS signal_state;
                     DROP TABLE IF EXISTS event_log;
+                    DROP TABLE IF EXISTS operational_presence;
+                    DROP TABLE IF EXISTS operational_condition;
+                    DROP TABLE IF EXISTS operational_event;
+                    DROP TABLE IF EXISTS operational_metadata;
                     COMMIT;
                 """)
             except Exception:
@@ -627,10 +661,109 @@ class SQLiteStore:
         product_id: str | None = None, run_id: str | None = None,
     ) -> None:
         with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
             db.execute(
                 "INSERT INTO event_log(ts,process_id,run_id,product_id,event_type,message) VALUES(?,?,?,?,?,?)",
                 (ts, process_id, run_id, product_id, event_type, message),
             )
+            if event_type in SEMANTIC_EVENTS:
+                db.execute(
+                    "INSERT INTO operational_event(process_id,timestamp_ms,code,run_id,product_id,details) "
+                    "VALUES(?,?,?,?,?,?)",
+                    (process_id, ts, event_type, run_id, product_id, json.dumps({"message": message})),
+                )
+            db.execute("COMMIT")
+
+    def record_operational_event(self, process_id: str, timestamp_ms: int, code: str, details: dict[str, Any],
+                             product_id: str | None = None, run_id: str | None = None) -> None:
+        with self.connection() as db:
+            db.execute(
+                "INSERT INTO operational_event(process_id,timestamp_ms,code,run_id,product_id,details) VALUES(?,?,?,?,?,?)",
+                (process_id, timestamp_ms, code, run_id, product_id, json.dumps(details, allow_nan=False)),
+            )
+
+    def operational_cursor(self) -> str:
+        with self.connection() as db:
+            identity = db.execute("SELECT value FROM operational_metadata WHERE key='storage_id'").fetchone()[0]
+            row = db.execute("SELECT seq FROM sqlite_sequence WHERE name='operational_event'").fetchone()
+        return f"{identity}:{row[0] if row else 0}"
+
+    def operational_events(self, process_id: str, after: str | None, limit: int = 100) -> dict[str, Any]:
+        with self.connection() as db:
+            metadata = dict(db.execute("SELECT key,value FROM operational_metadata").fetchall())
+            identity = metadata["storage_id"]
+            floor = int(metadata["retained_after"])
+            if after is None:
+                sequence = floor
+            else:
+                try:
+                    storage_id, number = after.split(":")
+                    sequence = int(number)
+                except (ValueError, AttributeError) as error:
+                    raise ValueError("invalid event cursor") from error
+                high = db.execute("SELECT seq FROM sqlite_sequence WHERE name='operational_event'").fetchone()
+                if storage_id != identity or sequence < floor or sequence > (high[0] if high else 0):
+                    raise EventCursorGap("event cursor expired; refresh /api/v1/snapshot")
+            rows = db.execute(
+                "SELECT * FROM operational_event WHERE process_id=? AND sequence>? ORDER BY sequence LIMIT ?",
+                (process_id, sequence, limit + 1),
+            ).fetchall()
+        events = [dict(row) for row in rows[:limit]]
+        for event in events:
+            event.pop("process_id")
+            event["details"] = json.loads(event["details"])
+        return {
+            "events": events, "has_more": len(rows) > limit,
+            "next_cursor": f"{identity}:{events[-1]['sequence'] if events else sequence}",
+        }
+
+    def save_presence(self, process_id: str, location_id: str, payload: dict[str, Any]) -> None:
+        with self.connection() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO operational_presence VALUES(?,?,?)",
+                (process_id, location_id, json.dumps(payload, allow_nan=False)),
+            )
+
+    def load_presence(self, process_id: str) -> dict[str, dict[str, Any]]:
+        with self.connection() as db:
+            rows = db.execute("SELECT location_id,payload FROM operational_presence WHERE process_id=?", (process_id,)).fetchall()
+        return {row[0]: json.loads(row[1]) for row in rows}
+
+    def load_conditions(self, process_id: str) -> dict[str, dict[str, Any]]:
+        with self.connection() as db:
+            rows = db.execute("SELECT code,payload FROM operational_condition WHERE process_id=?", (process_id,)).fetchall()
+        return {row[0]: json.loads(row[1]) for row in rows}
+
+    def save_condition(self, process_id: str, payload: dict[str, Any]) -> None:
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                db.execute("INSERT OR REPLACE INTO operational_condition VALUES(?,?,?)", (
+                    process_id, payload["code"], json.dumps(payload, allow_nan=False),
+                ))
+                db.execute(
+                    "INSERT INTO operational_event(process_id,timestamp_ms,code,run_id,product_id,details) VALUES(?,?,?,?,?,?)",
+                    (process_id, payload["changed_ts"], "CONDITION_" + payload["status"],
+                     payload.get("run_id"), payload.get("product_id"), json.dumps(payload, allow_nan=False)),
+                )
+                db.execute("COMMIT")
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
+
+    def retain_operational_events(self, cutoff_ms: int) -> None:
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                deleted = db.execute("SELECT max(sequence) FROM operational_event WHERE timestamp_ms<?", (cutoff_ms,)).fetchone()[0]
+                if deleted is not None:
+                    floor = int(db.execute("SELECT value FROM operational_metadata WHERE key='retained_after'").fetchone()[0])
+                    db.execute("UPDATE operational_metadata SET value=? WHERE key='retained_after'", (str(max(floor, deleted)),))
+                    db.execute("DELETE FROM operational_event WHERE timestamp_ms<?", (cutoff_ms,))
+                db.execute("COMMIT")
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
 
     def list_products(
         self, state: str | None = None, sync_state: str | None = None,

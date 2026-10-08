@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import math
 from typing import Any
 
 
 def coerce_signal_value(value: Any, target: str) -> Any:
+    if value is None:
+        raise ValueError("missing signal value")
     if target == "string":
         return str(value)
     if target == "bool":
@@ -18,5 +21,8 @@ def coerce_signal_value(value: Any, target: str) -> Any:
     if target == "int":
         return int(value)
     if target == "float":
-        return float(value)
+        converted = float(value)
+        if not math.isfinite(converted):
+            raise ValueError("non-finite signal value")
+        return converted
     raise ValueError(f"unsupported signal type: {target}")

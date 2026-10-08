@@ -8,6 +8,25 @@ process:
   model: cycle
   membership: single
   close_run: last_product_exit
+  # Live observations are selected by semantic.category: context on input/derived signals.
+  stale_after_ms: 5000  # Shared freshness default; override on a signal only when needed.
+  product_kind: piece  # Product identity type, e.g. coil, piece or slab.
+  recipe_id:  # Optional recipe identity from a registered product field or signal.
+    kind: field  # field = registered per-product field; signal = mapped/derived value (default).
+    name: recipe_id  # Existing normalized signal name or registered product field name.
+  progress:  # Optional progress/ETA; absent or invalid inputs report unavailable.
+    # Optional scope: execution (default) or step for a per-step target.
+    # Count requires completed; distance/time can infer it when omitted.
+    # Optional running_when: expression on fresh signals, e.g. machine_running == True.
+    # Elapsed wall-clock time includes stops; bind active duration if needed.
+    basis: time  # distance | time | count: quantity used to measure completion.
+    unit: s  # m for distance, s for time; a quantity label for count.
+    completed:  # Binding for completed quantity; default is tracked distance or elapsed time.
+      name: cycle_elapsed_s  # Existing normalized signal name or registered product field name.
+    target:  # Expected total quantity; alternatively use a positive target_value.
+      kind: field  # field = registered per-product field; signal = mapped/derived value (default).
+      name: expected_duration_s  # Existing normalized signal name or registered product field name.
+
 mqtt:
   enabled: true
   host: localhost
@@ -18,6 +37,7 @@ opcua:
 questdb:
   enabled: false
 mappings:
+  - {source: mqtt, topic: demo/cnc/process, id: CycleElapsedS, name: cycle_elapsed_s, type: float, unit: s}
   - source: mqtt
     topic: demo/cnc/process
     id: SpindleLoad

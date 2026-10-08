@@ -11,6 +11,7 @@ from industrial_process_engine.config import (
     PRODUCT_DATA_COLUMNS, SignalType, validate_aggregate,
 )
 from industrial_process_engine.domain import SignalUpdate, SignalValue
+from industrial_process_engine.semantic import MeasurementMetadata
 from industrial_process_engine.input.conversion import coerce_signal_value
 
 log = logging.getLogger(__name__)
@@ -35,6 +36,7 @@ class DerivedSignal:
     outputs: MappingOutputsConfig
     station: str | None = None
     spatial_offset_m: float | None = None
+    semantic: MeasurementMetadata | None = None
 
 
 class DerivedSignalRegistry(Mapping[str, DerivedSignal]):
@@ -57,6 +59,7 @@ class DerivedSignalRegistry(Mapping[str, DerivedSignal]):
         outputs: MappingOutputsConfig | Mapping[str, Any] | None = None,
         station: str | None = None,
         spatial_offset_m: float | None = None,
+        semantic: Mapping[str, Any] | MeasurementMetadata | None = None,
     ) -> Callable[[DerivedSignalCalculator], DerivedSignalCalculator]:
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
             raise ValueError(f"invalid derived signal name: {name!r}")
@@ -92,10 +95,38 @@ class DerivedSignalRegistry(Mapping[str, DerivedSignal]):
                 raise ValueError(f"derived signal already registered: {name}")
             self._derived_signals[name] = DerivedSignal(
                 name, value_type, derivation, output_config, station, spatial_offset_m,
+                MeasurementMetadata.model_validate(semantic) if semantic is not None else None,
             )
             return derivation
 
         return decorator
+
+
+class _FreshInputs(Mapping[str, SignalValue]):
+    """Check only dependencies actually read by a calculation."""
+
+    def __init__(self, state, timestamp_ms, default_timeout, overrides):
+        self.state = state
+        self.timestamp_ms = timestamp_ms
+        self.default_timeout = default_timeout
+        self.overrides = overrides
+        self.invalid = False
+
+    def __getitem__(self, name):
+        value = self.state[name]
+        timeout = self.overrides.get(name, self.default_timeout)
+        if (not value.quality or value.value is None or value.timestamp_ms > self.timestamp_ms
+                or isinstance(value.value, float) and not math.isfinite(value.value)
+                or timeout is not None and self.timestamp_ms - value.timestamp_ms > timeout):
+            self.invalid = True
+            return SignalValue(None, False, value.timestamp_ms)
+        return value
+
+    def __iter__(self):
+        return iter(self.state)
+
+    def __len__(self):
+        return len(self.state)
 
 
 class DerivedSignalEngine:
@@ -103,7 +134,11 @@ class DerivedSignalEngine:
         self,
         derived_signals: Mapping[str, DerivedSignal] | None = None,
         mapped_signal_names: set[str] | None = None,
+        *, stale_after_ms: int | None = None,
+        stale_overrides: Mapping[str, int | None] | None = None,
     ) -> None:
+        self.stale_after_ms = stale_after_ms
+        self.stale_overrides = dict(stale_overrides or {})
         self.derived_signals = dict(derived_signals or {})
         for name, signal in self.derived_signals.items():
             if name != signal.name:
@@ -146,12 +181,13 @@ class DerivedSignalEngine:
         updates: list[SignalUpdate] = []
         for signal in self.derived_signals.values():
             try:
-                raw_result = signal.derivation(state, timestamp_ms)
+                inputs = _FreshInputs(state, timestamp_ms, self.stale_after_ms, self.stale_overrides)
+                raw_result = signal.derivation(inputs, timestamp_ms)
                 result = (
                     raw_result if isinstance(raw_result, DerivedSignalResult)
                     else DerivedSignalResult(raw_result)
                 )
-                quality = result.quality and result.value is not None
+                quality = result.quality and result.value is not None and not inputs.invalid
                 value = coerce_signal_value(result.value, signal.value_type) if quality else None
             except (KeyError, TypeError, ValueError, ArithmeticError) as error:
                 log.warning("Derived signal %s is invalid: %s", signal.name, error)

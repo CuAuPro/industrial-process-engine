@@ -59,6 +59,7 @@ include-package-data = false
 "industrial_process_engine" = [
     "templates/basic/*", "templates/basic/config/*",
     "templates/basic/application/*", "templates/basic/tests/*",
+    "templates/basic/tools/*",
     "templates/basic/.gitignore", "templates/basic/.dockerignore",
     "templates/basic/.env.example",
 ]

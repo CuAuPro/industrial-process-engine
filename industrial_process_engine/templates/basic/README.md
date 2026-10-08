@@ -5,6 +5,21 @@ The starter configuration matches IPE's packaged CNC simulator: one cycle per
 product, with spindle load, temperature, and oil pressure signals.
 Add process-specific calculations and hooks in the separate `application/` modules.
 
+## Synthetic demo without plant connections
+
+After installing the requirements, run:
+
+```sh
+python tools/synthetic_demo.py --port 8081
+```
+
+This feeds three synthetic CNC cycles through the processor and serves the API.
+Inspect `/api/v1/catalog`, `/api/v1/snapshot`, and `/api/v1/operational-events`
+at `http://127.0.0.1:8081`. The API stays open after the cycles finish; stop with
+Ctrl+C. MQTT, OPC UA and QuestDB are disabled, application hooks are omitted,
+and the separate `data/demo.db` is ignored by Git. Adapt the demo's message
+generator alongside your real mappings; it initially matches the starter CNC.
+
 ## Quickstart with simulated MQTT data
 
 Start a local MQTT broker on port 1883 (for example, `mosquitto -p 1883`).
@@ -67,3 +82,17 @@ In `azure-pipelines.yml`, set `imageRepository` and `registryConnection` to your
 registry image path and Azure DevOps Docker registry service connection. Azure
 Pipelines can use this YAML from a GitHub repository; select that repository
 when creating the pipeline in Azure DevOps.
+# Process data contract
+
+Inspect `GET /api/v1/catalog`, `GET /api/v1/snapshot`, and
+`GET /api/v1/operational-events`. The starter CNC configuration accepts optional
+recipe duration in product context and supplies elapsed samples for progress/ETA.
+Bind optional live line observations using input `semantic.category: context`; physical stations
+stay under `spatial.stations`. Current products come from runtime tracking.
+Measurements are generated from existing declarations. Permit only read routes
+through an external consumer gateway; lifecycle/control/admin routes are application commands.
+
+The online snapshot separates runtime health, process state, products, live
+`readings`, `material_presence` and conditions. Each product carries its own
+context/progress/ETA; presence references products by product/run ID. The catalog
+lists selected `context_signals`, and each live reading occurs once.

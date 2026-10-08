@@ -22,3 +22,16 @@ def test_threshold_debounce_and_rearm():
 def test_unsafe_expression_is_rejected():
     with pytest.raises(ValueError, match="unsupported"):
         SafeCondition("__import__('os').system('whoami')")
+
+
+def test_idle_start_rule_does_not_restart_active_material():
+    evaluator = LifecycleRuleEvaluator([RuleConfig(when="metal == True", event=EventType.PROCESS_START,
+                                                   only_when_idle=True)])
+    state = {"metal": SignalValue(True, True, 0)}
+    assert evaluator.update(state, 0)[0].event_type == EventType.PROCESS_START
+    assert not evaluator.update(state, 1000, process_active=True)
+    state["metal"] = SignalValue(False, True, 2000)
+    assert not evaluator.update(state, 2000, process_active=True)
+    state["metal"] = SignalValue(True, True, 3000)
+    assert not evaluator.update(state, 3000, process_active=True)
+    assert evaluator.update(state, 4000, process_active=False)[0].event_type == EventType.PROCESS_START

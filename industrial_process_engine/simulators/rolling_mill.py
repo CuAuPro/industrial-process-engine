@@ -8,13 +8,31 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Iterator
 
+from industrial_process_engine import DerivedSignalRegistry, DerivedSignalResult
+
 from .common import PublishedMessage, mqtt_client
-from .consumption_metrics import rolling_mill_consumption_metrics as consumption_metrics
+from . import consumption_metrics as _metrics
+
+consumption_metrics = _metrics.rolling_mill_consumption_metrics
 
 
 PROCESS_TOPIC = "demo/rolling-mill/process"
 EVENT_TOPIC = "demo/rolling-mill/events"
 PRODUCT_ID_TAG = "ProductId"
+
+derived_signals = DerivedSignalRegistry()
+
+
+@derived_signals.register("completed_passes", value_type="float", semantic={"unit": "pass"})
+def completed_passes(signals, timestamp_ms):
+    """Equal-pass progress, including the current pass's distance fraction."""
+    values = [signals.get(name) for name in ("pass_number", "pass_count", "exit_travel_m", "exit_length_m")]
+    if any(value is None or not value.quality for value in values):
+        return DerivedSignalResult(None, False)
+    number, count, travel, length = (value.value for value in values)
+    if number < 1 or number > count or count < 1 or travel < 0 or length <= 0:
+        return DerivedSignalResult(None, False)
+    return number - 1 + min(1.0, travel / length)
 
 
 @dataclass(frozen=True, slots=True)

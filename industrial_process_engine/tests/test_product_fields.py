@@ -40,12 +40,12 @@ def test_input_and_summary_fields_generate_schema_and_values(config_factory):
     processor = ProcessProcessor(config, store, product_fields=fields)
     processor.start()
     processor.handle(update("position", 0, 0))
-    processor.handle(update("grade", "S355", 1))
-    processor.handle(update("product_id", "COIL-1", 1))
-    processor.handle(ProcessEvent(EventType.PROCESS_START, 2))
-    processor.handle(update("temperature", 800, 3))
+    processor.handle(update("grade", "S355", 0))
+    processor.handle(update("product_id", "COIL-1", 0))
+    processor.handle(ProcessEvent(EventType.PROCESS_START, 0))
+    processor.handle(update("temperature", 800, 0))
     processor.handle(update("position", 1, 1_000))
-    processor.handle(ProcessEvent(EventType.PROCESS_END, 2_002))
+    processor.handle(ProcessEvent(EventType.PROCESS_END, 2_000))
 
     summary = store.get_latest_product("TEST_LINE", "COIL-1", include_windows=False)
     assert summary["grade_code"] == "S355"

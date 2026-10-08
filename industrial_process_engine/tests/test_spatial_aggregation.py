@@ -86,7 +86,7 @@ def test_time_mode_rejects_spatial_configuration(config_factory):
         "enabled": True, "axis": "time", "interval_s": 1.0,
     }
     raw["tracking"] = None
-    raw["spatial"] = {"origin": "process_entry", "line_length_m": 5.0, "stations": {}}
+    raw["spatial"] = {"origin": "process_entry", "line_length_m": 5.0}
     with pytest.raises(ValidationError, match="only valid for distance"):
         type(config_factory()).model_validate(raw)
 

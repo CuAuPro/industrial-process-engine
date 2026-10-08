@@ -1,12 +1,77 @@
 from __future__ import annotations
 
 import json
+import pytest
 
 from industrial_process_engine.config import MqttConfig, MqttMappingConfig
 from industrial_process_engine.domain import SignalUpdate, TimeTick
 from industrial_process_engine.input.mqtt_json_adapter import MqttJsonAdapter
 from industrial_process_engine.processing.process_processor import ProcessProcessor
 from industrial_process_engine.storage.sqlite import SQLiteStore
+
+
+def test_process_time_tail_survives_restart_and_stops_without_backfill(config_factory, monkeypatch):
+    raw = process_time_config(config_factory).model_dump()
+    raw["streams"]["process_data_time"].update(
+        interval_s=1, when="product_id != '' and product_id != '0'", hold_after_s=1.5)
+    config = type(config_factory()).model_validate(raw)
+    store = SQLiteStore(config_factory.sqlite_path, config.aggregation_storage_schema, {}, config.process_time_storage_schema)
+    store.initialize()
+    clock = [0]
+    monkeypatch.setattr(ProcessProcessor, "_now", staticmethod(lambda: clock[0]))
+    processor = ProcessProcessor(config, store)
+    processor.start()
+    processor.handle(SignalUpdate("temperature", 100, True, 0, "temp", "test"))
+    processor.handle(TimeTick(1000))
+    assert not store.list_process_time(config.process_id, 0, 10000)
+    processor.handle(SignalUpdate("product_id", "PLATE", True, 1000, "pid", "test"))
+    processor.handle(TimeTick(2000))
+    processor.handle(SignalUpdate("product_id", "", True, 2000, "pid", "test"))
+    clock[0] = 2500
+    restored = ProcessProcessor(config, store)
+    restored.start()
+    assert restored.process_time_aggregator.active_until_ms == 3500
+    restored.handle(SignalUpdate("temperature", 100, True, 2500, "temp", "test"))
+    restored.handle(TimeTick(5000))
+    rows = store.list_process_time(config.process_id, 0, 10000)
+    assert [r["ts_start"] for r in rows] == [1000, 2000, 3000]
+    assert rows[1]["quality"] == "DATA_GAP"  # Restart outage is not backfilled.
+    assert rows[-1]["temperature_avg"] == 100
+
+
+def test_process_time_tail_requires_gate(config_factory):
+    raw = process_time_config(config_factory).model_dump()
+    raw["streams"]["process_data_time"]["hold_after_s"] = 60
+    with pytest.raises(ValueError, match="requires when"):
+        type(config_factory()).model_validate(raw)
+
+
+def test_change_only_gate_keeps_id_but_not_sensor_freshness_or_restart_occupancy(config_factory, monkeypatch):
+    raw = process_time_config(config_factory).model_dump()
+    raw["streams"]["process_data_time"].update(interval_s=1, stale_after_ms=1000, when="product_id != ''")
+    next(m for m in raw["mappings"] if m["name"] == "product_id")["semantic"] = {"stale_after_ms": None}
+    config = type(config_factory()).model_validate(raw)
+    store = SQLiteStore(config_factory.sqlite_path, config.aggregation_storage_schema, {}, config.process_time_storage_schema)
+    store.initialize()
+    clock = [0]
+    monkeypatch.setattr(ProcessProcessor, "_now", staticmethod(lambda: clock[0]))
+    processor = ProcessProcessor(config, store)
+    processor.start()
+    processor.handle(SignalUpdate("product_id", "PLATE", True, 0, "pid", "test"))
+    processor.handle(SignalUpdate("temperature", 100, True, 0, "temp", "test"))
+    processor.handle(TimeTick(4000))
+    rows = store.list_process_time(config.process_id, 0, 10000)
+    assert len(rows) == 4
+    assert rows[0]["temperature_avg"] == 100
+    assert rows[-1]["temperature_avg"] is None and rows[-1]["quality"] == "DATA_GAP"
+    clock[0] = 5000
+    recovered = ProcessProcessor(config, store)
+    recovered.start()
+    recovered.handle(TimeTick(6000))
+    assert len(store.list_process_time(config.process_id, 0, 10000)) == 4
+    recovered.handle(SignalUpdate("product_id", "PLATE", True, 6000, "pid", "test"))
+    recovered.handle(TimeTick(7000))
+    assert len(store.list_process_time(config.process_id, 0, 10000)) == 5
 
 
 def process_time_config(config_factory):

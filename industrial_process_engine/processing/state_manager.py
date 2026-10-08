@@ -41,6 +41,7 @@ class ProcessorStateManager:
         ):
             raise RuntimeError("processor must be paused and idle before reset")
         self.signal_state.clear()
+        self.observed_signals.clear()
         self.model_controller = create_model_controller(self.config.process)
         self.position = (
             PositionTracker(self.config.position, self.config.speed_unit)
@@ -63,7 +64,8 @@ class ProcessorStateManager:
         self.process_time_aggregator = (
             ProcessTimeAggregator(
                 self.config.process_id, time_variables, time_stream.interval_s or 1.0,
-                time_stream.stale_after_ms, time_stream.when,
+                time_stream.stale_after_ms, time_stream.when, time_stream.hold_after_s,
+                stale_overrides=self.derived_signals.stale_overrides,
             ) if time_stream.enabled else None
         )
         if self.spatial_enabled:

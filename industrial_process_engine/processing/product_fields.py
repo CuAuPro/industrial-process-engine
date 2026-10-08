@@ -7,6 +7,7 @@ from typing import Any, Callable, Iterator, Literal, Mapping
 from industrial_process_engine.aggregation.aggregator import Aggregator
 from industrial_process_engine.config import OutputType
 from industrial_process_engine.domain import ProductContext, ProductFieldValue, SignalValue
+from industrial_process_engine.semantic import MeasurementMetadata
 
 
 PRODUCT_SUMMARY_COLUMNS = {
@@ -68,6 +69,7 @@ class ProductInputField:
     capture: CapturePolicy
     checkpoint: bool
     summary: SummaryTarget
+    semantic: MeasurementMetadata | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,6 +82,7 @@ class ProductCalculatedField:
     refresh_interval_ms: int | None
     checkpoint: bool
     summary: SummaryTarget
+    semantic: MeasurementMetadata | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +90,7 @@ class ProductSummaryField:
     name: str
     output_type: OutputType
     calculator: ProductSummaryCalculator
+    semantic: MeasurementMetadata | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,6 +101,7 @@ class ProductManagedField:
     checkpoint: bool
     summary: SummaryTarget
     preserve_invalid_summary: bool = False
+    semantic: MeasurementMetadata | None = None
 
 
 ProductField = ProductInputField | ProductCalculatedField | ProductSummaryField | ProductManagedField
@@ -121,11 +126,13 @@ class ProductFieldRegistry(Mapping[str, ProductField]):
         self, name: str, *, output_type: OutputType, from_signal: str | None = None,
         capture: CapturePolicy = "latest", checkpoint: bool = True,
         summary: SummaryTarget = True,
+        semantic: Mapping[str, Any] | MeasurementMetadata | None = None,
     ) -> None:
         if capture not in {"start", "latest"}:
             raise ValueError(f"unsupported product field capture policy: {capture}")
         self._add(ProductInputField(
             name, output_type, from_signal, capture, checkpoint, summary,
+            MeasurementMetadata.model_validate(semantic) if semantic is not None else None,
         ))
 
     def calculated(
@@ -134,6 +141,7 @@ class ProductFieldRegistry(Mapping[str, ProductField]):
         signal_dependencies: set[str] | frozenset[str] = frozenset(),
         refresh_interval_ms: int | None = None, checkpoint: bool = False,
         summary: SummaryTarget = False,
+        semantic: Mapping[str, Any] | MeasurementMetadata | None = None,
     ) -> Callable[[ProductCalculatedCalculator], ProductCalculatedCalculator]:
         if refresh_interval_ms is not None and refresh_interval_ms <= 0:
             raise ValueError("product field refresh_interval_ms must be positive")
@@ -142,6 +150,7 @@ class ProductFieldRegistry(Mapping[str, ProductField]):
             self._add(ProductCalculatedField(
                 name, output_type, calculator, frozenset(field_dependencies),
                 frozenset(signal_dependencies), refresh_interval_ms, checkpoint, summary,
+                MeasurementMetadata.model_validate(semantic) if semantic is not None else None,
             ))
             return calculator
 
@@ -149,9 +158,11 @@ class ProductFieldRegistry(Mapping[str, ProductField]):
 
     def summary(
         self, name: str, *, output_type: OutputType,
+        semantic: Mapping[str, Any] | MeasurementMetadata | None = None,
     ) -> Callable[[ProductSummaryCalculator], ProductSummaryCalculator]:
         def decorator(calculator: ProductSummaryCalculator) -> ProductSummaryCalculator:
-            self._add(ProductSummaryField(name, output_type, calculator))
+            self._add(ProductSummaryField(name, output_type, calculator,
+                      MeasurementMetadata.model_validate(semantic) if semantic is not None else None))
             return calculator
 
         return decorator

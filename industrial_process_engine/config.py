@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from industrial_process_engine.domain import EventType
 from industrial_process_engine.units import LINEAR_SPEED_UNITS, MeasurementUnit
+from industrial_process_engine.semantic import ConditionConfig, MeasurementMetadata, ProgressConfig, ValueBinding, StationObservationConfig
 
 SignalType = Literal["float", "int", "bool", "string"]
 OutputType = Literal["double", "int", "long", "symbol", "varchar", "char"]
@@ -61,9 +62,28 @@ class ProcessConfig(StrictConfigModel):
     model: Literal["cycle", "continuous", "transformation"]
     membership: Literal["single", "multiple"] | None = None
     close_run: Literal["last_product_exit", "process_end"] | None = None
+    source_id: str | None = None
+    product_kind: str = "product"
+    stale_after_ms: int = Field(default=5000, gt=0)
+    stations: dict[str, StationObservationConfig] = Field(default_factory=dict)
+    operational_state: ValueBinding | None = None
+    phase: ValueBinding | None = None
+    step: ValueBinding | None = None
+    step_id: str | None = None
+    step_label: str | None = None
+    recipe_id: ValueBinding | None = None
+    progress: ProgressConfig | None = None
+    step_progress: ProgressConfig | None = None
+    location_field: str | None = None
+    slot_field: str | None = None
+    conditions: list[ConditionConfig] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def validate_model_options(self) -> "ProcessConfig":
+        if self.progress and self.progress.scope != "execution":
+            raise ValueError("process.progress describes overall execution; use step_progress for a step")
+        if self.step_progress and self.step_progress.scope != "step":
+            raise ValueError("process.step_progress requires scope: step")
         if self.model == "cycle":
             if self.membership is None or self.close_run is None:
                 raise ValueError("cycle requires membership and close_run")
@@ -115,6 +135,7 @@ class BaseMappingConfig(StrictConfigModel):
     outputs: MappingOutputsConfig = Field(default_factory=MappingOutputsConfig)
     station: str | None = None
     spatial_offset_m: float | None = None
+    semantic: MeasurementMetadata | None = None
 
     @model_validator(mode="after")
     def validate_name(self) -> "BaseMappingConfig":
@@ -164,6 +185,7 @@ MappingConfig = Annotated[MqttMappingConfig | OpcUaMappingConfig, Field(discrimi
 
 class RuleConfig(StrictConfigModel):
     when: str
+    only_when_idle: bool = False
     event: Literal[
         EventType.PROCESS_START, EventType.PROCESS_END, EventType.PROCESS_ABORT,
         EventType.LINE_START, EventType.LINE_STOP,
@@ -205,6 +227,7 @@ class MqttProductTopicsConfig(StrictConfigModel):
     enter_topic: str = Field(min_length=1)
     exit_topic: str = Field(min_length=1)
     abort_topic: str | None = Field(default=None, min_length=1)
+    update_topic: str | None = Field(default=None, min_length=1)
     id: str = Field(default="ProductId", min_length=1)
     parent_ids: str = Field(default="ParentProductIds", min_length=1)
 
@@ -216,12 +239,14 @@ class MqttProductTopicsConfig(StrictConfigModel):
         }
         if self.abort_topic:
             configured[self.abort_topic] = EventType.PRODUCT_ABORT
+        if self.update_topic:
+            configured[self.update_topic] = EventType.PRODUCT_UPDATE
         return configured
 
     @model_validator(mode="after")
     def validate_unique_topics(self) -> "MqttProductTopicsConfig":
         topics = [
-            self.enter_topic, self.exit_topic, self.abort_topic,
+            self.enter_topic, self.exit_topic, self.abort_topic, self.update_topic,
         ]
         present = [topic for topic in topics if topic]
         if len(present) != len(set(present)):
@@ -247,7 +272,8 @@ class OpcUaConfig(StrictConfigModel):
     timeout_s: float = Field(default=5.0, gt=0)
     reconnect_interval_s: float = Field(default=5.0, gt=0)
     publishing_interval_ms: float = Field(default=250.0, gt=0)
-    sampling_interval_ms: float = Field(default=250.0, gt=0)
+    sampling_interval_ms: float = Field(default=1000.0, gt=0)
+    queue_size: int = Field(default=1, ge=1)
     username: str | None = None
     password: str | None = None
     security_policy: SecurityPolicy = "none"
@@ -349,10 +375,7 @@ class SpatialConfig(StrictConfigModel):
             raise ValueError("spatial line_length_m must be finite")
         for name in self.stations:
             _validate_signal_name(name)
-        outside = [
-            name for name, station in self.stations.items()
-            if station.offset_m > self.line_length_m
-        ]
+        outside = [name for name, station in self.stations.items() if station.offset_m > self.line_length_m]
         if outside:
             raise ValueError(f"stations exceed spatial line_length_m: {sorted(outside)}")
         return self
@@ -386,9 +409,14 @@ class ProductDataStreamConfig(StrictConfigModel):
     interval_m: float | None = Field(default=None, gt=0)
     interval_s: float | None = Field(default=None, gt=0)
     stale_after_ms: int = Field(default=5000, ge=0)
+    segment_signal: str | None = None
 
     @model_validator(mode="after")
     def validate_interval(self) -> "ProductDataStreamConfig":
+        if self.segment_signal is not None:
+            _validate_signal_name(self.segment_signal)
+            if not self.enabled or self.axis != "time":
+                raise ValueError("product_data.segment_signal requires enabled time aggregation")
         if not self.enabled:
             return self
         if self.axis == "distance" and (self.interval_m is None or self.interval_s is not None):
@@ -413,9 +441,12 @@ class ProcessDataTimeStreamConfig(StrictConfigModel):
     interval_s: float | None = Field(default=None, gt=0)
     stale_after_ms: int = Field(default=5000, ge=0)
     when: str | None = Field(default=None, min_length=1)
+    hold_after_s: float = Field(default=0, ge=0, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def validate_interval(self) -> "ProcessDataTimeStreamConfig":
+        if self.hold_after_s and not self.when:
+            raise ValueError("process_data_time.hold_after_s requires when")
         if self.enabled and self.interval_s is None:
             raise ValueError("enabled process_data_time requires interval_s")
         return self
@@ -424,17 +455,6 @@ class ProcessDataTimeStreamConfig(StrictConfigModel):
 class StreamsConfig(StrictConfigModel):
     product_data: ProductDataStreamConfig | None = None
     process_data_time: ProcessDataTimeStreamConfig = Field(default_factory=ProcessDataTimeStreamConfig)
-
-
-class StatusConfig(StrictConfigModel):
-    metrics: dict[str, str] = Field(default_factory=dict)
-
-    @model_validator(mode="after")
-    def validate_metrics(self) -> "StatusConfig":
-        for name, signal in self.metrics.items():
-            _validate_signal_name(name)
-            _validate_signal_name(signal)
-        return self
 
 
 class QuestDbConfig(StrictConfigModel):
@@ -490,7 +510,6 @@ class AppConfig(StrictConfigModel):
     mappings: list[MappingConfig]
     lifecycle: LifecycleConfig = Field(default_factory=LifecycleConfig)
     streams: StreamsConfig = Field(default_factory=StreamsConfig)
-    status: StatusConfig = Field(default_factory=StatusConfig)
     tracking: TrackingConfig | None = None
     spatial: SpatialConfig | None = None
     questdb: QuestDbConfig = Field(default_factory=QuestDbConfig)
@@ -505,6 +524,9 @@ class AppConfig(StrictConfigModel):
                 )
             else:
                 self.streams.product_data = ProductDataStreamConfig(enabled=False)
+        for stream in (self.streams.product_data, self.streams.process_data_time, self.position):
+            if stream is not None and "stale_after_ms" not in stream.model_fields_set:
+                stream.stale_after_ms = self.process.stale_after_ms
         if self.questdb.enabled:
             required_tables = ["product_summary_table"]
             if self.aggregation.enabled:
@@ -530,11 +552,17 @@ class AppConfig(StrictConfigModel):
         if len(mapped_name_list) != len(set(mapped_name_list)):
             raise ValueError("duplicate normalized mapping name")
         mapped_names = set(mapped_name_list)
-        missing_status_signals = sorted(set(self.status.metrics.values()) - mapped_names)
-        if missing_status_signals:
-            raise ValueError(
-                f"status metrics reference unknown signals: {missing_status_signals}"
-            )
+        for location_id, station in self.process.stations.items():
+            _validate_signal_name(location_id)
+            _validate_signal_name(station.piece_id)
+            signal = self.mapping_by_name.get(station.piece_id)
+            if signal is None or signal.type != "string" or not self.is_continuous_mapping(signal):
+                raise ValueError("station piece_id requires a subscribed string mapping")
+        if self.streams.product_data.segment_signal:
+            segment = self.mapping_by_name.get(self.streams.product_data.segment_signal)
+            if (self.process.model != "continuous" or segment is None
+                    or segment.type != "int" or not self.is_continuous_mapping(segment)):
+                raise ValueError("time segment_signal requires a continuous process and subscribed integer mapping")
         if self.position is not None and (
             self.position.source == "speed" or self.position.fallback_to_speed
         ):
@@ -582,10 +610,11 @@ class AppConfig(StrictConfigModel):
                         raise ValueError("segment reset scope requires explicit lifecycle events")
                     if (
                         self.lifecycle.product_id is None
-                        or self.lifecycle.product_id.on_change != EventType.PROCESS_START
+                        or (self.lifecycle.product_id.on_change != EventType.PROCESS_START
+                            and not any(rule.event == EventType.PROCESS_START for rule in self.lifecycle.rules))
                     ):
                         raise ValueError(
-                            "segment reset scope requires product_id.on_change PROCESS_START"
+                            "segment reset scope requires product_id.on_change PROCESS_START or a PROCESS_START rule with product_id binding"
                         )
                     if self.position.segment_signal:
                         segment_mapping = self.mapping_by_name.get(self.position.segment_signal)
@@ -801,7 +830,7 @@ def load_config(path: str | Path) -> AppConfig:
 
 def apply_environment(config: AppConfig) -> AppConfig:
     """Apply deployment-only overrides without mixing them into line semantics."""
-    raw = config.model_dump()
+    raw = config.model_dump(exclude_unset=True)
     overrides: tuple[tuple[str, str, str, Any], ...] = (
         ("MQTT_ENABLED", "mqtt", "enabled", _parse_bool),
         ("MQTT_HOST", "mqtt", "host", str),
@@ -830,7 +859,7 @@ def apply_environment(config: AppConfig) -> AppConfig:
     for environment_name, section, field_name, converter in overrides:
         value = os.getenv(environment_name)
         if value is not None:
-            raw[section][field_name] = converter(value)
+            raw.setdefault(section, {})[field_name] = converter(value)
     return AppConfig.model_validate(raw)
 
 
