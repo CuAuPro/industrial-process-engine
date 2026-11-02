@@ -377,7 +377,7 @@ class LifecycleCoordinator:
             )
             log.warning("Rejected process start: invalid product fields: %s", error)
             return
-        initial_segment_no = self._configured_segment_no()
+        initial_segment_no = self._configured_segment_no(for_start=True)
         if self._uses_segment_reset() and initial_segment_no is None:
             self.store.log_event(
                 event.timestamp_ms, self.config.process_id, "PROCESS_START_REJECTED",
@@ -500,7 +500,10 @@ class LifecycleCoordinator:
             self.position.position_m = start_position_m
             self.position.speed_path_m = start_position_m
             self.position.furthest_position_m = start_position_m
-            if had_current and self._uses_segment_reset() and not boundary_rebased:
+            if (self._uses_segment_reset() and not boundary_rebased
+                    and (had_current or (initial_segment_no == 1 and event.source != "startup"
+                                         and self.position.raw_position is not None
+                                         and self.position.raw_position > 0))):
                 self.position.pause_segment()
                 self.product_rebase_pending = True
         if self.spatial_enabled:
@@ -608,6 +611,11 @@ class LifecycleCoordinator:
         self.store.complete_process(
             self.config.process_id, run_id, timestamp_ms, partials, summaries,
         )
+        if self._uses_segment_reset() and self.aggregator.segment_active:
+            self.aggregator.pause_segment(timestamp_ms)
+            if self.position is not None:
+                self.position.pause_segment()
+            self._notify_segment_end(timestamp_ms, reason)
         for product_id, error in summary_errors:
             self.store.log_event(
                 timestamp_ms, self.config.process_id, "PRODUCT_SUMMARY_ERROR", error[:500], product_id, run_id,

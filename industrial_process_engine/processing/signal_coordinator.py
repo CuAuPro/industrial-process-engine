@@ -42,11 +42,12 @@ class SignalAggregationCoordinator:
                 self._signal_batch(SignalBatch(updates, timestamp, batch.source, batch.reason, batch.errors))
             return
         run_id_before_batch = self.current_product.run_id if self.current_product else None
+        previous_signal_state = dict(self.signal_state)
         accepted: list[SignalUpdate] = []
         prior_values: dict[str, SignalValue | None] = {}
         for update in batch.updates:
             prior = self.signal_state.get(update.name)
-            if prior and update.timestamp_ms < prior.timestamp_ms:
+            if prior and update.timestamp_ms < prior.timestamp_ms and batch.reason != "disconnect":
                 log.warning("Ignoring out-of-order signal %s at %s", update.name, update.timestamp_ms)
                 continue
             accepted.append(update)
@@ -241,6 +242,19 @@ class SignalAggregationCoordinator:
         # start edge in the same atomic input batch.
         for event in mapped_events:
             self._event(event)
+        if self.config.lifecycle.source in {"derived", "both"}:
+            rule_run_id = self.current_product.run_id if self.current_product else None
+            live_product_id = self._product_id()
+            for event in self.rules.update(self.signal_state, batch.timestamp_ms,
+                                           process_active=bool(self.current_products) or self.model_controller.active_run_id is not None,
+                                           previous_signal_state=previous_signal_state,
+                                           product_changed=bool(live_product_id and self.current_products
+                                               and live_product_id not in {p.product_id for p in self.current_products})):
+                # Completion evidence evaluated for the old run must not close its replacement.
+                if (event.event_type in {EventType.PROCESS_END, EventType.PROCESS_ABORT}
+                        and self.current_product and self.current_product.run_id != rule_run_id):
+                    continue
+                self._event(event)
         if self._uses_segment_reset() and not self.awaiting_reconciliation:
             segment_update = next(
                 (
@@ -255,10 +269,6 @@ class SignalAggregationCoordinator:
                 and self.current_product.run_id == run_id_before_batch
             ):
                 self._observe_segment_signal(segment_update)
-        if self.config.lifecycle.source in {"derived", "both"}:
-            for event in self.rules.update(self.signal_state, batch.timestamp_ms,
-                                           process_active=bool(self.current_products) or self.model_controller.active_run_id is not None):
-                self._event(event)
         if self.current_product and batch.timestamp_ms - self.last_checkpoint_ms >= self.CHECKPOINT_INTERVAL_MS:
             self.checkpoint(batch.timestamp_ms)
 
@@ -286,6 +296,9 @@ class SignalAggregationCoordinator:
 
     def _advance_process_time(self, timestamp_ms: int) -> None:
         if self.process_time_aggregator is None:
+            return
+        cursor = self.process_time_aggregator.cursor_ms
+        if cursor is not None and timestamp_ms <= cursor:
             return
         signals = self.signal_state
         condition = self.process_time_aggregator.condition

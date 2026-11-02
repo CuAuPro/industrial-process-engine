@@ -52,12 +52,27 @@ def test_no_expiry_dependency_still_rejects_future_and_nonfinite_values():
     def present(state, timestamp_ms):
         return bool(state["identity"].value)
 
-    engine = DerivedSignalEngine(signals, stale_overrides={"identity": None})
+    engine = DerivedSignalEngine(signals, stale_overrides={"identity": None}, clock_skew_tolerance_ms=0)
     for value, timestamp in (("FUTURE", 2000), (float("nan"), 0)):
         result = engine.evaluate({"identity": SignalValue(value, True, timestamp)}, 1000)[0]
         assert not result.quality and result.value is None
     result = engine.evaluate({"identity": SignalValue("PLATE", True, -100000)}, 1000)[0]
     assert result.quality and result.value is True
+
+
+@pytest.mark.parametrize("offset, quality", [(600_000, True), (600_001, False)])
+def test_default_clock_tolerance_has_a_boundary(offset, quality):
+    signals = DerivedSignalRegistry()
+
+    @signals.register("held", value_type="float")
+    def held(state, timestamp_ms):
+        return state["input"].value
+
+    engine = DerivedSignalEngine(signals)
+    result = engine.evaluate({"input": SignalValue(42, True, 1000 + offset)}, 1000)[0]
+    assert result.quality is quality
+    assert engine.evaluate({"input": SignalValue(42, True, -1_000_000)}, 1000)[0].value == 42
+    assert not engine.evaluate({"input": SignalValue(42, False, 1000)}, 1000)[0].quality
 
 
 def test_derived_signal_registry_owns_process_aggregation(config_factory):

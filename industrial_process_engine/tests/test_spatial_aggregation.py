@@ -114,7 +114,7 @@ def test_direct_counter_reset_and_bad_quality_use_speed_without_double_count(con
 
 
 def test_global_speed_transport_uses_unit_conversion_and_trapezoidal_integration():
-    config = TrackingConfig(source="speed", speed_signal="speed")
+    config = TrackingConfig(source="speed", speed_signal="speed", stale_after_ms=5000)
     tracker = GlobalTransportTracker(config, MeasurementUnit.CENTIMETRES_PER_SECOND)
     tracker.process_group(0, (update("speed", 100.0, 0),), {})
     movement = tracker.process_group(1_000, (update("speed", 300.0, 1_000),), {})

@@ -5,6 +5,40 @@ The starter configuration matches IPE's packaged CNC simulator: one cycle per
 product, with spindle load, temperature, and oil pressure signals.
 Add process-specific calculations and hooks in the separate `application/` modules.
 
+## Python setup
+
+Use Python 3.10 or newer. Run these commands from this project's directory.
+
+```sh
+python -m venv .venv
+```
+
+Activate the environment in Windows PowerShell:
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+```
+
+Or on Linux/macOS:
+
+```sh
+source .venv/bin/activate
+```
+
+Install the application:
+
+```sh
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+```
+
+For development, keep the engine checkout at `../industrial_process_engine` and
+install `requirements-dev.txt` instead of `requirements.txt`. This uses editable
+engine sources and installs the test tools. Run tests with `python -m pytest`.
+Copy `.env.example` to `.env` if you need connection overrides; review
+`config/settings.yaml` before running `python main.py`.
+Reactivate the environment in each new terminal; leave it with `deactivate`.
+
 ## Synthetic demo without plant connections
 
 After installing the requirements, run:
@@ -23,17 +57,7 @@ generator alongside your real mappings; it initially matches the starter CNC.
 ## Quickstart with simulated MQTT data
 
 Start a local MQTT broker on port 1883 (for example, `mosquitto -p 1883`).
-Then create an environment and install the requirements:
-
-```sh
-python -m venv .venv
-```
-
-Activate `.venv` and install the requirements:
-
-```sh
-python -m pip install -r requirements.txt
-```
+Complete the Python setup above.
 
 Run the application and simulator in separate terminals from this directory.
 Wait for the application's MQTT connection log before starting the simulator:
@@ -47,20 +71,13 @@ python -m industrial_process_engine.simulators.discrete_cnc --parts 2 --samples-
 ```
 
 Check `http://127.0.0.1:8080/api/v1/products` for the completed products and
-`http://127.0.0.1:8080/api/v1/runs` for process data. Use
+`http://127.0.0.1:8080/api/v1/runs` for process data.
 Add `--dry-run --no-sleep` to the simulator command to inspect MQTT payloads
 without a broker. Its topics match `config/settings.yaml`; update that file
 when connecting the application to your own process.
 
-The API docs are at http://127.0.0.1:8080/docs. Copy `.env.example` to `.env` and
-uncomment only the overrides you need; `.env` is ignored by Git. For engine
-development, keep the engine checkout beside this project and install the
-editable requirements instead:
-
-```sh
-python -m pip install -r requirements-dev.txt
-python -m pytest
-```
+The API docs are at http://127.0.0.1:8080/docs. `.env` is ignored by Git;
+uncomment only the overrides you need.
 
 For a local Docker build, set `MQTT_HOST` in `.env` to a broker reachable from
 the container, then run:

@@ -75,7 +75,8 @@ mappings:
 process:
   id: LINE_1
   model: continuous
-  stale_after_ms: 5000  # Shared age limit for live inputs and derived dependencies.
+  stale_after_ms: null  # Default: hold values until changed or invalidated.
+  clock_skew_tolerance_ms: 600000  # Default ahead-clock tolerance; 0 is strict.
 ```
 
 Input/derived `semantic.category: context` selects existing signal names; there is no
@@ -224,16 +225,38 @@ product lifecycle topics accept an optional top-level `context` object.
 
 ## Measurements and freshness
 
+Lifecycle rules can require `previous_when` as well as `when`, using the
+good-quality state immediately before and after an accepted input batch. For
+example, `when: pass_number == 1`, `previous_when: pass_number > 1`,
+`event: PROCESS_END`, `only_when_active: true` completes a run on pass return,
+not on a constant or initial pass 1. Transition rules do not support debounce.
+Lifecycle rules are processed before opening the next pass segment.
+For non-spatial segmented runs, completion or rollover saves the final partial
+window atomically with completion, then ends the still-active segment and emits
+SEGMENT_END/after_segment_end. Empty active segments also end; segments already
+paused do not emit duplicate end events. Spatial draining keeps its own lifecycle.
+`only_when_product_changed: true` restricts a rule to a valid bound ID differing
+from the active products. Combined with `only_when_active: true` and a pass-1
+condition on PROCESS_START, it uses the existing complete-and-start rollover.
+Completion rules evaluated for the old run cannot close its replacement in the
+same input batch. A new run takes its initial segment from the live pass signal,
+not a pending segment transition belonging to the old run.
+
 The operational feed records `STEP_CHANGED` when an active product first has a
 valid configured step or its step changes. Details contain `step` and `previous`;
 top-level product/run IDs identify the execution. Unavailable step readings do not
 create transitions. These milestones let consumers catch short passes without
 polling every sample. Process completion remains a separate lifecycle event.
 
-Future-dated observations and non-finite numeric readings are invalid. Disabling
-identity age expiry does not permit future timestamps. Aggregation never applies
+Non-finite numeric readings and observations beyond the configured ahead-clock
+tolerance are invalid in live/derived views. `process.clock_skew_tolerance_ms`
+defaults to 600000 (10 minutes); 0 enforces strict clock checks. Original source
+timestamps remain intact. Aggregation never applies
 a measurement to time/material before its observation; incomplete coverage is
 stored as null with data-gap quality.
+OPC UA good-quality null Strings are equivalent to empty strings and clear mapped
+identities. Bad-quality strings and null numeric values remain invalid; they do not
+claim an empty station. This normalization is specific to the OPC UA adapter.
 
 Mapped and derived signals receive default IDs from their normalized names;
 product fields default to `product.<name>`. Units, types, calculations and history
@@ -274,11 +297,15 @@ separate from process-wide live readings.
 Quality is GOOD, MISSING, INVALID, STALE, UNAVAILABLE or ESTIMATED. Live invalid,
 stale or unavailable readings return null plus their observation timestamp.
 Captured product inputs retain their capture timestamps and normally do not
-expire. Age limits default to `process.stale_after_ms` (5000 ms). Stream/tracking timeouts
+expire. Inputs default to holding their last value until a value/status
+change or disconnect; silence on a change-only subscription does not imply stale
+data. The same retention applies to live/derived inputs, time/distance aggregates
+and tracking. Explicit finite timeouts require a heartbeat and override this retention.
+Age limits default to `process.stale_after_ms` (null). Stream/tracking timeouts
 also inherit this value unless explicitly configured. An optional input/derived
 `semantic.stale_after_ms` overrides the default; null disables age expiry. Source
 connectivity and recovery still affect validity. Derived calculations automatically
-reject invalid, stale or future-dated dependencies they access. Captured product
+reject invalid, stale or excessively future-dated dependencies they access. Captured product
 fields do not become live process context merely because their category is context.
 
 ## Recipes, progress and ETA

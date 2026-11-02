@@ -216,14 +216,30 @@ def test_bad_node_status_is_returned_without_reusing_an_old_value():
     assert batch.errors and batch.errors[0].startswith("grade:")
 
 
-def test_nonfinite_numbers_and_null_identity_are_invalid_inputs():
-    for value, target in ((float("nan"), "float"), (float("inf"), "float"), (None, "string")):
+def test_nonfinite_and_null_numbers_are_invalid_inputs():
+    for value, target in ((float("nan"), "float"), (float("inf"), "float"), (None, "float")):
         client, _ = make_client([mapping("signal", "ns=2;s=Signal", target)],
                               {"ns=2;s=Signal": data_value(value)})
         batch = client.read_many(("signal",))
         assert batch.updates[0].quality is False
         assert batch.updates[0].value is None
         assert batch.errors
+
+
+def test_good_null_string_clears_identity_in_reads_and_subscriptions(caplog):
+    client, _ = make_client([mapping("piece_id", "ns=2;s=PieceID", "string")],
+                           {"ns=2;s=PieceID": data_value(None)})
+    batch = client.read_many(("piece_id",))
+    assert batch.updates[0].value == "" and batch.updates[0].quality
+    assert not batch.errors
+    for raw, good in (("PLATE", True), (None, True), (None, False)):
+        notification = SimpleNamespace(monitored_item=SimpleNamespace(Value=data_value(raw, good=good)))
+        client._subscription_update(FakeNode("ns=2;s=PieceID"), raw, notification)
+        update = client.output.get_nowait().updates[0]
+        expected = (raw or "") if good else None
+        assert update.value == expected
+        assert update.quality == good
+    assert "Invalid OPC UA value" not in caplog.text
 
 
 def test_subscription_payload_logging_is_debug_only(caplog):

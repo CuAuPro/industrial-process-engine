@@ -23,9 +23,12 @@ class GlobalTransportTracker:
 
     def __init__(
         self, config: TrackingConfig, speed_unit: MeasurementUnit | None = None,
+        stale_overrides: dict[str, int | None] | None = None,
     ) -> None:
         self.config = config
         self.speed_unit = speed_unit
+        self.direct_timeout = (stale_overrides or {}).get(config.signal, config.stale_after_ms)
+        self.speed_timeout = (stale_overrides or {}).get(config.speed_signal, config.stale_after_ms)
         self.position_m = 0.0
         self.last_ts: int | None = None
         self.raw_position: float | None = None
@@ -57,10 +60,11 @@ class GlobalTransportTracker:
         if self.config.source == "speed":
             if (
                 self.last_speed_ts is not None
-                and timestamp_ms - self.last_speed_ts > self.config.stale_after_ms
+                and self.speed_timeout is not None
+                and timestamp_ms - self.last_speed_ts > self.speed_timeout
             ):
                 movement = self._integrate_to(
-                    self.last_speed_ts + self.config.stale_after_ms, estimated=False,
+                    self.last_speed_ts + self.speed_timeout, estimated=False,
                 )
                 self.last_ts = timestamp_ms
                 self.speed_valid = False
@@ -73,7 +77,8 @@ class GlobalTransportTracker:
             raw = float(direct.value)
             stale_resume = (
                 self.last_direct_ts is not None
-                and timestamp_ms - self.last_direct_ts > self.config.stale_after_ms
+                and self.direct_timeout is not None
+                and timestamp_ms - self.last_direct_ts > self.direct_timeout
             )
             if self.fallback_active or stale_resume:
                 if self.config.fallback_to_speed:
@@ -129,7 +134,7 @@ class GlobalTransportTracker:
             direct_bad = direct is not None and not direct.quality
             direct_stale = (
                 self.last_direct_ts is None
-                or timestamp_ms - self.last_direct_ts > self.config.stale_after_ms
+                or self.direct_timeout is not None and timestamp_ms - self.last_direct_ts > self.direct_timeout
             )
             if direct_bad and not self.config.fallback_to_speed:
                 self.last_ts = timestamp_ms
@@ -167,7 +172,9 @@ class GlobalTransportTracker:
         if not self.config.fallback_to_speed and self.config.source != "speed":
             return None
         if self.config.source == "direct" and not force_fallback:
-            stale = self.last_direct_ts is None or timestamp_ms - self.last_direct_ts > self.config.stale_after_ms
+            stale = self.last_direct_ts is None or (
+                self.direct_timeout is not None and timestamp_ms - self.last_direct_ts > self.direct_timeout
+            )
             if not stale:
                 return None
         movement = self._integrate_to(timestamp_ms, estimated=self.config.source == "direct")

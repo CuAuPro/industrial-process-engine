@@ -164,6 +164,17 @@ def test_future_identity_cannot_claim_station_occupancy(config_factory):
     assert snapshot(engine, 2000).station_observations[0].tracked_product_id == "FUTURE"
 
 
+@pytest.mark.parametrize("offset, quality", [(600_000, "GOOD"), (600_001, "INVALID")])
+def test_live_readings_allow_bounded_clock_skew(config_factory, offset, quality):
+    engine = runtime(config_factory, operational={"stale_after_ms": None, "clock_skew_tolerance_ms": 600_000})
+    update(engine, "temperature", 900, 1000 + offset)
+    reading = snapshot(engine, 1000).readings["temperature"]
+    assert reading.quality == quality
+    assert reading.observed_ts == 1000 + offset
+    update(engine, "temperature", None, 1000 + offset, False)
+    assert snapshot(engine, 1000).readings["temperature"].quality == "INVALID"
+
+
 def test_condition_hysteresis_unknown_persistence_and_cursor(config_factory):
     engine = runtime(config_factory, {"conditions": [{
         "code": "hot", "label": "Temperature deviation", "when": "temperature > 900",

@@ -64,7 +64,8 @@ class ProcessConfig(StrictConfigModel):
     close_run: Literal["last_product_exit", "process_end"] | None = None
     source_id: str | None = None
     product_kind: str = "product"
-    stale_after_ms: int = Field(default=5000, gt=0)
+    stale_after_ms: int | None = Field(default=None, gt=0)
+    clock_skew_tolerance_ms: int = Field(default=600_000, ge=0)
     stations: dict[str, StationObservationConfig] = Field(default_factory=dict)
     operational_state: ValueBinding | None = None
     phase: ValueBinding | None = None
@@ -185,12 +186,23 @@ MappingConfig = Annotated[MqttMappingConfig | OpcUaMappingConfig, Field(discrimi
 
 class RuleConfig(StrictConfigModel):
     when: str
+    previous_when: str | None = Field(default=None, min_length=1)
     only_when_idle: bool = False
+    only_when_active: bool = False
+    only_when_product_changed: bool = False
     event: Literal[
         EventType.PROCESS_START, EventType.PROCESS_END, EventType.PROCESS_ABORT,
         EventType.LINE_START, EventType.LINE_STOP,
     ]
     debounce_ms: int = Field(default=0, ge=0)
+
+    @model_validator(mode="after")
+    def validate_transition(self) -> "RuleConfig":
+        if self.only_when_idle and self.only_when_active:
+            raise ValueError("a lifecycle rule cannot require both idle and active")
+        if self.previous_when is not None and self.debounce_ms:
+            raise ValueError("previous_when transition rules cannot be debounced")
+        return self
 
 
 class LateBindingConfig(StrictConfigModel):
@@ -313,7 +325,7 @@ class TrackingConfig(StrictConfigModel):
     segment_signal: str | None = None
     max_forward_jump_m: float = Field(default=10.0, gt=0)
     stopped_epsilon: float = Field(default=1e-6, ge=0)
-    stale_after_ms: int = Field(default=5000, gt=0)
+    stale_after_ms: int | None = Field(default=None, gt=0)
     fallback_to_speed: bool = False
 
     @model_validator(mode="after")
@@ -385,7 +397,7 @@ class AggregationConfig(StrictConfigModel):
     mode: Literal["distance", "time"] = "distance"
     interval_m: float | None = Field(default=None, gt=0)
     interval_s: float | None = Field(default=None, gt=0)
-    stale_after_ms: int = Field(default=5000, ge=0)
+    stale_after_ms: int | None = Field(default=None, ge=0)
 
     @model_validator(mode="after")
     def validate_interval(self) -> "AggregationConfig":
@@ -408,7 +420,7 @@ class ProductDataStreamConfig(StrictConfigModel):
     axis: Literal["distance", "time"] = "distance"
     interval_m: float | None = Field(default=None, gt=0)
     interval_s: float | None = Field(default=None, gt=0)
-    stale_after_ms: int = Field(default=5000, ge=0)
+    stale_after_ms: int | None = Field(default=None, ge=0)
     segment_signal: str | None = None
 
     @model_validator(mode="after")
@@ -439,7 +451,7 @@ class ProductDataStreamConfig(StrictConfigModel):
 class ProcessDataTimeStreamConfig(StrictConfigModel):
     enabled: bool = False
     interval_s: float | None = Field(default=None, gt=0)
-    stale_after_ms: int = Field(default=5000, ge=0)
+    stale_after_ms: int | None = Field(default=None, ge=0)
     when: str | None = Field(default=None, min_length=1)
     hold_after_s: float = Field(default=0, ge=0, allow_inf_nan=False)
 
@@ -737,6 +749,13 @@ class AppConfig(StrictConfigModel):
     @property
     def mapping_by_name(self) -> dict[str, BaseMappingConfig]:
         return {mapping.name: mapping for mapping in self.mappings}
+
+    @property
+    def signal_stale_overrides(self) -> dict[str, int | None]:
+        return {
+            mapping.name: mapping.semantic.stale_after_ms for mapping in self.mappings
+            if mapping.semantic and "stale_after_ms" in mapping.semantic.model_fields_set
+        }
 
     @property
     def signal_names(self) -> set[str]:

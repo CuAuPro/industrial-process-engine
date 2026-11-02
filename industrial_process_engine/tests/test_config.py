@@ -25,6 +25,23 @@ def test_cycle_requires_explicit_membership_and_close_policy(config_factory):
         type(config_factory()).model_validate(raw)
 
 
+def test_default_retention_and_clock_tolerance(config_factory):
+    raw = config_factory().model_dump(exclude_unset=True)
+    raw["process"].pop("stale_after_ms")
+    raw["process"].pop("clock_skew_tolerance_ms")
+    raw["streams"]["product_data"].pop("stale_after_ms")
+    raw["tracking"].pop("stale_after_ms", None)
+    config = type(config_factory()).model_validate(raw)
+    assert config.process.stale_after_ms is None
+    assert config.position.stale_after_ms is None
+    assert config.streams.product_data.stale_after_ms is None
+    assert config.streams.process_data_time.stale_after_ms is None
+    assert config.process.clock_skew_tolerance_ms == 600_000
+    raw["process"]["clock_skew_tolerance_ms"] = -1
+    with pytest.raises(ValidationError):
+        type(config).model_validate(raw)
+
+
 def test_topics_are_derived_from_mappings(config_factory):
     config = config_factory()
     assert config.topics == ["events", "process"]

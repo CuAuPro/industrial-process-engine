@@ -72,7 +72,7 @@ class OperationalRuntime:
             station = getattr(signal, "station", None)
             lifecycle_id = config.lifecycle.product_id
             meta = MeasurementMetadata(
-                stale_after_ms=default_timeout,
+                stale_after_ms=config.signal_stale_overrides.get(name, default_timeout),
                 category="equipment" if station else "context" if lifecycle_id and name == lifecycle_id.signal else "process",
                 location_id=station if station in self.locations else None,
             )
@@ -213,7 +213,8 @@ class OperationalRuntime:
         quality = "GOOD"
         if item is None:
             quality = "MISSING"
-        elif (not item.quality or item.value is None or item.timestamp_ms > now
+        elif (not item.quality or item.value is None
+              or item.timestamp_ms > now + self.engine.config.process.clock_skew_tolerance_ms
               or (isinstance(item.value, float) and not math.isfinite(item.value))):
             quality = "INVALID"
         elif meta.stale_after_ms is not None and now - item.timestamp_ms > meta.stale_after_ms:

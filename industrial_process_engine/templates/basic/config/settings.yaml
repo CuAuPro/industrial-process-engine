@@ -9,7 +9,6 @@ process:
   membership: single
   close_run: last_product_exit
   # Live observations are selected by semantic.category: context on input/derived signals.
-  stale_after_ms: 5000  # Shared freshness default; override on a signal only when needed.
   product_kind: piece  # Product identity type, e.g. coil, piece or slab.
   recipe_id:  # Optional recipe identity from a registered product field or signal.
     kind: field  # field = registered per-product field; signal = mapped/derived value (default).

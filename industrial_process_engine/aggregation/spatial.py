@@ -40,12 +40,14 @@ class SpatialDistanceAggregator:
 
     def __init__(
         self, process_id: str, variables: list[AggregationVariableConfig],
-        interval_m: float, stale_after_ms: int, line_length_m: float,
+        interval_m: float, stale_after_ms: int | None, line_length_m: float,
+        stale_overrides: dict[str, int | None] | None = None,
     ) -> None:
         self.process_id = process_id
         self.specifications = {v.name: v for v in variables}
         self.interval = interval_m
         self.stale_after_ms = stale_after_ms
+        self.stale_overrides = stale_overrides or {}
         self.line_length_m = line_length_m
         self.products: dict[str, SpatialProduct] = {}
         self.max_offset_m = max((v.spatial_offset_m for v in variables), default=0.0)
@@ -58,6 +60,7 @@ class SpatialDistanceAggregator:
         for variable in self.specifications.values():
             aggregator = Aggregator(
                 self.process_id, [variable], "distance", self.interval, self.stale_after_ms,
+                stale_overrides=self.stale_overrides,
             )
             aggregator.start(run_id, product_id, timestamp_ms, start_axis=start_position_m)
             aggregators[variable.name] = aggregator
@@ -268,6 +271,7 @@ class SpatialDistanceAggregator:
             for name, specification in self.specifications.items():
                 aggregator = Aggregator(
                     self.process_id, [specification], "distance", self.interval, self.stale_after_ms,
+                    stale_overrides=self.stale_overrides,
                 )
                 aggregator.restore(value["aggregators"][name])
                 aggregators[name] = aggregator

@@ -291,8 +291,9 @@ class ProcessEngine:
             self.opcua.stop()
         self._inputs_initialized.set()
         if self.processor.service_state not in {"STOPPED", "ERROR"}:
-            self.command(CommandType.STOP)
-            self.queue.join()
+            # Inputs are stopped; preserve queued data and wait for room for STOP.
+            self.queue.put(ControlCommand(CommandType.STOP))
+        self.queue.join()
         self.sync_worker.stop()
         self._worker_stop.set()
         self.queue.put(None)
@@ -317,6 +318,7 @@ class ProcessEngine:
             raise request.error
 
     def _run(self) -> None:
+        pending: list[Any] = []
         while not self._worker_stop.is_set():
             if time.monotonic() >= self._next_operational_at:
                 self._publish_operational()
@@ -354,7 +356,7 @@ class ProcessEngine:
                 self._apply_retention(now_ms)
                 self._next_retention_at = now_monotonic + self.RETENTION_INTERVAL_S
                 continue
-            if boundary_ms is not None and boundary_ms <= now_ms:
+            if boundary_ms is not None and boundary_ms <= now_ms and not pending and self.queue.empty():
                 try:
                     self.processor.handle(TimeTick(now_ms))
                     self.state_updated_ts = now_ms
@@ -368,9 +370,35 @@ class ProcessEngine:
             )
             timeout = min(timeout, max(0.0, self._next_operational_at - time.monotonic()))
             try:
-                item = self.queue.get(timeout=timeout)
+                item = pending.pop() if pending else self.queue.get(timeout=timeout)
             except queue.Empty:
                 continue
+            queue_items = 1
+            if (
+                isinstance(item, SignalBatch) and item.source == "opcua" and item.reason == "subscription"
+                and all(update.timestamp_ms == item.timestamp_ms for update in item.updates)
+            ):
+                updates = list(item.updates)
+                names = {update.name for update in updates}
+                while queue_items < 128:
+                    try:
+                        following = self.queue.get_nowait()
+                    except queue.Empty:
+                        break
+                    if (
+                        not isinstance(following, SignalBatch)
+                        or following.source != item.source or following.reason != item.reason
+                        or following.timestamp_ms != item.timestamp_ms
+                        or any(update.timestamp_ms != item.timestamp_ms or update.name in names
+                               for update in following.updates)
+                    ):
+                        pending.append(following)
+                        break
+                    updates.extend(following.updates)
+                    names.update(update.name for update in following.updates)
+                    queue_items += 1
+                    item = replace(item, errors=(*item.errors, *following.errors))
+                item = replace(item, updates=tuple(updates))
             try:
                 if item is None:
                     return
@@ -391,7 +419,8 @@ class ProcessEngine:
                 self.state_updated_ts = time.time_ns() // 1_000_000
                 self._publish_operational()
             finally:
-                self.queue.task_done()
+                for _ in range(queue_items):
+                    self.queue.task_done()
 
     def _wait_for_startup_position(self, snapshot: LifecycleSnapshot) -> bool:
         position = self.config.position

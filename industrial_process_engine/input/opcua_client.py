@@ -27,6 +27,11 @@ def _subscription_log_filter(record: logging.LogRecord) -> bool:
 logging.getLogger("asyncua.common.subscription").addFilter(_subscription_log_filter)
 
 
+def _coerce_opcua_value(value: Any, target: str) -> Any:
+    # OPC UA null and empty Strings are equivalent; numeric nulls remain invalid.
+    return coerce_signal_value("" if value is None and target == "string" else value, target)
+
+
 class OpcUaClient:
     """Persistent OPC UA datasource with subscriptions and explicit batch reads."""
 
@@ -243,7 +248,7 @@ class OpcUaClient:
         if not quality:
             timestamp_ms = received_at
         try:
-            converted = coerce_signal_value(value, mapping.type) if quality else None
+            converted = _coerce_opcua_value(value, mapping.type) if quality else None
         except (TypeError, ValueError) as error:
             quality = False
             converted = None
@@ -309,7 +314,7 @@ class OpcUaClient:
         try:
             variant = getattr(data_value, "Value", None)
             raw = getattr(variant, "Value", None)
-            value = coerce_signal_value(raw, mapping.type)
+            value = _coerce_opcua_value(raw, mapping.type)
             return SignalUpdate(
                 mapping.name, value, True, timestamp_ms, mapping.node_id, "opcua",
                 source_timestamp_ms, server_timestamp_ms,

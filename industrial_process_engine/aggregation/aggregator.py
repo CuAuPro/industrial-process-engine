@@ -51,7 +51,8 @@ class VariableAccumulator:
 class Aggregator:
     def __init__(
         self, process_id: str, variables: list[AggregationVariableConfig],
-        mode: str, interval: float, stale_after_ms: int,
+        mode: str, interval: float, stale_after_ms: int | None,
+        stale_overrides: dict[str, int | None] | None = None,
     ) -> None:
         self.process_id = process_id
         self.specifications = {variable.name: variable for variable in variables}
@@ -59,6 +60,7 @@ class Aggregator:
         self.mode = mode
         self.interval = interval
         self.stale_after_ms = stale_after_ms
+        self.stale_overrides = stale_overrides or {}
         self.run_id: str | None = None
         self.product_id: str | None = None
         self.process_start_ts = 0
@@ -210,8 +212,9 @@ class Aggregator:
                 self.has_gap = True
                 continue
             valid_weight = weight
-            if not holds_until_changed:
-                expires_at = signal.timestamp_ms + self.stale_after_ms
+            timeout = self.stale_overrides.get(specification.source_name or name, self.stale_after_ms)
+            if not holds_until_changed and timeout is not None:
+                expires_at = signal.timestamp_ms + timeout
                 if end_ts > start_ts:
                     valid_ms = max(0, min(end_ts, expires_at) - start_ts)
                     valid_weight = weight * valid_ms / (end_ts - start_ts)

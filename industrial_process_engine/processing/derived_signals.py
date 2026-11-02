@@ -105,17 +105,19 @@ class DerivedSignalRegistry(Mapping[str, DerivedSignal]):
 class _FreshInputs(Mapping[str, SignalValue]):
     """Check only dependencies actually read by a calculation."""
 
-    def __init__(self, state, timestamp_ms, default_timeout, overrides):
+    def __init__(self, state, timestamp_ms, default_timeout, overrides, clock_skew_tolerance_ms=600_000):
         self.state = state
         self.timestamp_ms = timestamp_ms
         self.default_timeout = default_timeout
         self.overrides = overrides
         self.invalid = False
+        self.clock_skew_tolerance_ms = clock_skew_tolerance_ms
 
     def __getitem__(self, name):
         value = self.state[name]
         timeout = self.overrides.get(name, self.default_timeout)
-        if (not value.quality or value.value is None or value.timestamp_ms > self.timestamp_ms
+        if (not value.quality or value.value is None
+                or value.timestamp_ms > self.timestamp_ms + self.clock_skew_tolerance_ms
                 or isinstance(value.value, float) and not math.isfinite(value.value)
                 or timeout is not None and self.timestamp_ms - value.timestamp_ms > timeout):
             self.invalid = True
@@ -136,9 +138,11 @@ class DerivedSignalEngine:
         mapped_signal_names: set[str] | None = None,
         *, stale_after_ms: int | None = None,
         stale_overrides: Mapping[str, int | None] | None = None,
+        clock_skew_tolerance_ms: int = 600_000,
     ) -> None:
         self.stale_after_ms = stale_after_ms
         self.stale_overrides = dict(stale_overrides or {})
+        self.clock_skew_tolerance_ms = clock_skew_tolerance_ms
         self.derived_signals = dict(derived_signals or {})
         for name, signal in self.derived_signals.items():
             if name != signal.name:
@@ -181,7 +185,8 @@ class DerivedSignalEngine:
         updates: list[SignalUpdate] = []
         for signal in self.derived_signals.values():
             try:
-                inputs = _FreshInputs(state, timestamp_ms, self.stale_after_ms, self.stale_overrides)
+                inputs = _FreshInputs(state, timestamp_ms, self.stale_after_ms, self.stale_overrides,
+                                      self.clock_skew_tolerance_ms)
                 raw_result = signal.derivation(inputs, timestamp_ms)
                 result = (
                     raw_result if isinstance(raw_result, DerivedSignalResult)

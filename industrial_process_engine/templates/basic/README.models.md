@@ -4,10 +4,43 @@ Starter model: `__MODEL__`; example: `__STARTER__`. Configuration and the synthe
 demo match this model. Replace demo mappings with authoritative plant signals,
 then update application fields, derived calculations, hooks and tests together.
 
-For development with an IPE checkout beside this project:
+## Python setup
+
+Use Python 3.10 or newer. Run these commands from this project's directory.
 
 ```sh
-python -m pip install -r requirements-dev.txt
+python -m venv .venv
+```
+
+Activate the environment in Windows PowerShell:
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+```
+
+Or on Linux/macOS:
+
+```sh
+source .venv/bin/activate
+```
+
+Install the application:
+
+```sh
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+```
+
+For development, keep the engine checkout at `../industrial_process_engine` and
+install `requirements-dev.txt` instead of `requirements.txt`. This uses editable
+engine sources and installs the test tools. Reactivate the environment in each
+new terminal; leave it with `deactivate`.
+
+## Local run
+
+With the development requirements installed:
+
+```sh
 python -m pytest
 python tools/synthetic_demo.py --port 8081
 ```

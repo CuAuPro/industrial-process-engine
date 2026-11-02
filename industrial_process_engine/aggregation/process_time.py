@@ -14,7 +14,7 @@ class ProcessTimeAggregator:
 
     def __init__(
         self, process_id: str, variables: list[AggregationVariableConfig],
-        interval_s: float, stale_after_ms: int, when: str | None = None,
+        interval_s: float, stale_after_ms: int | None, when: str | None = None,
         hold_after_s: float = 0,
         stale_overrides: dict[str, int | None] | None = None,
     ) -> None:
@@ -126,10 +126,11 @@ class ProcessTimeAggregator:
             if signal is None or not signal.quality or signal.timestamp_ms > start_ts:
                 self.has_gap = True
                 continue
-            if specification.calculation in {"first", "last"}:
+            timeout = self.stale_overrides.get(specification.source_name or name, self.stale_after_ms)
+            if specification.calculation in {"first", "last"} or timeout is None:
                 valid_weight = weight
             else:
-                expires_at = signal.timestamp_ms + self.stale_after_ms
+                expires_at = signal.timestamp_ms + timeout
                 valid_ms = max(0, min(end_ts, expires_at) - start_ts)
                 valid_weight = valid_ms / 1000.0
                 if valid_weight < weight - 1e-12:

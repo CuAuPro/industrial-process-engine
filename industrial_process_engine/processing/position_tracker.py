@@ -20,9 +20,12 @@ class Movement:
 class PositionTracker:
     def __init__(
         self, config: TrackingConfig, speed_unit: MeasurementUnit | None = None,
+        stale_overrides: dict[str, int | None] | None = None,
     ) -> None:
         self.config = config
         self.speed_unit = speed_unit
+        name = config.signal if config.source == "direct" else config.speed_signal
+        self.stale_after_ms = (stale_overrides or {}).get(name, config.stale_after_ms)
         self.raw_position: float | None = None
         self.position_m = 0.0
         self.last_ts: int | None = None
@@ -109,7 +112,7 @@ class PositionTracker:
             self.raw_position = raw
             return None
         delta = raw - previous_raw
-        stale = timestamp_ms - previous_ts > self.config.stale_after_ms
+        stale = self.stale_after_ms is not None and timestamp_ms - previous_ts > self.stale_after_ms
         status = TrackingStatus.LOST if self._sticky_lost or self._input_gap or stale else TrackingStatus.OK
         if abs(delta) <= self.config.stopped_epsilon:
             self.status = TrackingStatus.LOST if self._sticky_lost else TrackingStatus.STOPPED
@@ -154,7 +157,8 @@ class PositionTracker:
             )
             return None
         elapsed_ms = timestamp_ms - previous_ts
-        status = TrackingStatus.LOST if self._sticky_lost or self._input_gap or elapsed_ms > self.config.stale_after_ms else TrackingStatus.OK
+        stale = self.stale_after_ms is not None and elapsed_ms > self.stale_after_ms
+        status = TrackingStatus.LOST if self._sticky_lost or self._input_gap or stale else TrackingStatus.OK
         elapsed_s = elapsed_ms / 1000.0
         if self.config.reverse_policy == "hold":
             signed_delta = ((previous_speed + new_speed_m_s) / 2.0) * elapsed_s

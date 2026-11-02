@@ -169,6 +169,26 @@ def test_reset_before_product_change_is_reused_as_new_product_baseline(config_fa
     assert processor.position.active is True
 
 
+def test_initial_pass_one_rebases_previous_plate_counter_without_ending_the_pass(config_factory):
+    config = segment_config(config_factory, "segment_change")
+    processor, store = processor_for(config, config_factory.sqlite_path)
+    processor.handle(update("temperature", 800, 0))
+    processor.handle(update("position", 2254, 1))
+    processor.handle(update("pass_no", 1, 2))
+    processor.handle(update("product_id", "NEW", 3))
+    assert processor.product_rebase_pending
+    processor.handle(update("position", 0, 4))
+    assert not processor.product_rebase_pending
+    assert processor.aggregator.segment_no == 1 and processor.position.active
+    processor.handle(update("position", 200, 5))
+    processor.handle(update("pass_no", 2, 6))
+    assert processor.segment_rebase_pending
+    processor.handle(update("position", 0, 7))
+    processor.handle(update("position", 200, 8))
+    rows = store.windows_for_run("TEST_LINE", processor.current_product.run_id)
+    assert [r["segment_no"] for r in rows] == [1, 1, 2, 2]
+
+
 def test_configured_plc_pass_value_is_stored_as_segment_number(config_factory):
     config = segment_config(config_factory)
     processor, store = processor_for(config, config_factory.sqlite_path)
@@ -220,3 +240,60 @@ def test_segment_status_and_events_expose_transition(config_factory):
     }
     event_types = {event["event_type"] for event in store.list_events()}
     assert {"SEGMENT_END", "SEGMENT_WAITING"}.issubset(event_types)
+
+
+def test_process_completion_closes_final_segment_and_saves_partial_once(config_factory):
+    from industrial_process_engine.domain import EventType, ProcessEvent
+    from industrial_process_engine.hooks import ProcessHooks
+
+    config = segment_config(config_factory)
+    processor, store = processor_for(config, config_factory.sqlite_path)
+    notifications = []
+
+    class Hooks(ProcessHooks):
+        def after_segment_end(self, process, segment_no, timestamp_ms):
+            notifications.append((segment_no, timestamp_ms))
+
+    processor.hooks = Hooks()
+    start_product(processor)
+    run_id = processor.current_product.run_id
+    processor.handle(update("position", 150, 4))
+    processor.handle(ProcessEvent(EventType.PROCESS_END, 5))
+    rows = store.windows_for_run("TEST_LINE", run_id)
+    assert [(r["position_start_m"], r["position_end_m"]) for r in rows] == [(0, 100), (100, 150)]
+    ends = [e for e in store.list_events() if e["event_type"] == "SEGMENT_END"]
+    assert len(ends) == 1 and ends[0]["run_id"] == run_id
+    assert "PROCESS_END" in ends[0]["message"]
+    assert notifications == [(1, 5)]
+    assert not processor.aggregator.segment_active
+
+
+def test_completion_does_not_end_already_paused_segment_again(config_factory):
+    from industrial_process_engine.domain import EventType, ProcessEvent
+
+    config = segment_config(config_factory)
+    processor, store = processor_for(config, config_factory.sqlite_path)
+    start_product(processor)
+    processor.handle(update("position", 150, 4))
+    processor.handle(update("pass_no", 2, 5))
+    assert not processor.aggregator.segment_active
+    processor.handle(ProcessEvent(EventType.PROCESS_END, 6))
+    assert len([e for e in store.list_events() if e["event_type"] == "SEGMENT_END"]) == 1
+
+
+def test_completion_ends_open_segment_even_without_distance_windows(config_factory):
+    from industrial_process_engine.domain import EventType, ProcessEvent
+
+    config = segment_config(config_factory, "segment_change")
+    processor, store = processor_for(config, config_factory.sqlite_path)
+    start_product(processor)
+    run_id = processor.current_product.run_id
+    processor.handle(update("position", 100, 4))
+    processor.handle(update("pass_no", 2, 5))
+    assert processor.segment_rebase_pending
+    processor.handle(ProcessEvent(EventType.PROCESS_END, 6))
+    ends = [e for e in store.list_events() if e["event_type"] == "SEGMENT_END"]
+    assert sorted(e["message"] for e in ends) == [
+        "Segment 1 ended: signal pass_no changed", "Segment 2 ended: PROCESS_END",
+    ]
+    assert [r["segment_no"] for r in store.windows_for_run("TEST_LINE", run_id)] == [1]

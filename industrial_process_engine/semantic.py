@@ -23,7 +23,7 @@ class MeasurementMetadata(ContractModel):
     unit: str | None = None
     location_id: str | None = None
     attribution: Literal["process", "direct_product", "shared", "spatial", "allocated"] = "process"
-    stale_after_ms: int | None = Field(default=5000, gt=0)
+    stale_after_ms: int | None = Field(default=None, gt=0)
 
 
 class LocationConfig(ContractModel):
@@ -174,7 +174,7 @@ class PresenceUpdate(ContractModel):
     products: list[PresentProduct] = Field(default_factory=list)
     timestamp_ms: int = Field(ge=0)
     quality: Quality = "GOOD"
-    stale_after_ms: int | None = Field(default=5000, gt=0)
+    stale_after_ms: int | None = Field(default=None, gt=0)
 
 
 class ProgressValue(ContractModel):

@@ -4,10 +4,82 @@ import json
 import pytest
 
 from industrial_process_engine.config import MqttConfig, MqttMappingConfig
-from industrial_process_engine.domain import SignalUpdate, TimeTick
+from industrial_process_engine.domain import EventType, ProcessEvent, SignalBatch, SignalUpdate, TimeTick
+from industrial_process_engine.engine import ProcessEngine
 from industrial_process_engine.input.mqtt_json_adapter import MqttJsonAdapter
 from industrial_process_engine.processing.process_processor import ProcessProcessor
 from industrial_process_engine.storage.sqlite import SQLiteStore
+
+
+@pytest.mark.parametrize("timeout", [None, 1000])
+def test_opcua_retained_values_share_live_time_and_distance_policy(config_factory, monkeypatch, timeout):
+    raw = process_time_config(config_factory).model_dump()
+    raw["process"]["stale_after_ms"] = None
+    raw["tracking"]["stale_after_ms"] = None
+    raw["streams"]["product_data"]["stale_after_ms"] = None
+    raw["streams"]["process_data_time"]["stale_after_ms"] = None
+    for mapping in raw["mappings"]:
+        mapping["source"] = "opcua"
+        mapping["node_id"] = "ns=2;s=" + mapping.pop("id")
+        mapping.pop("topic")
+    if timeout is not None:
+        raw["mappings"][1]["semantic"] = {"stale_after_ms": timeout}
+    config = type(config_factory()).model_validate(raw)
+    monkeypatch.setattr(ProcessProcessor, "_now", staticmethod(lambda: 0))
+    engine = ProcessEngine(config, sqlite_path=config_factory.sqlite_path)
+    engine.store.initialize()
+    engine.processor.start()
+    for name, value in (("temperature", 100), ("position", 0), ("product_id", "HELD")):
+        engine.processor.handle(SignalUpdate(name, value, True, 0, name, "opcua"))
+    engine.processor.handle(ProcessEvent(EventType.PROCESS_START, 0))
+    engine.processor.handle(TimeTick(60_000))
+    engine.operational.refresh(60_000)
+    reading = engine.snapshot().readings["temperature"]
+    rows = engine.store.list_process_time(config.process_id, 0, 60_000)
+    assert len(rows) == 6
+    if timeout is None:
+        assert reading.quality == "GOOD" and reading.value == 100
+        assert all(r["quality"] == "GOOD" and r["temperature_avg"] == 100 for r in rows)
+    else:
+        assert reading.quality == "STALE"
+        assert rows[-1]["quality"] == "DATA_GAP" and rows[-1]["temperature_avg"] is None
+    engine.processor.handle(SignalUpdate("position", 1, True, 60_000, "position", "opcua"))
+    window = engine.store.get_latest_product(config.process_id, "HELD")["windows"][0]
+    assert window["quality"] == ("GOOD" if timeout is None else "DATA_GAP")
+    assert window["temperature"] == (100 if timeout is None else None)
+    engine.processor.handle(SignalUpdate("temperature", 100, True, 60_000, "temperature", "opcua"))
+    engine.processor.handle(SignalBatch((
+        SignalUpdate("temperature", None, False, 59_000, "temperature", "opcua"),
+    ), 59_000, "opcua", "disconnect"))
+    engine.processor.handle(TimeTick(70_000))
+    row = engine.store.list_process_time(config.process_id, 60_000, 70_000)[0]
+    assert row["quality"] == "DATA_GAP" and row["temperature_avg"] is None
+    engine.operational.refresh(70_000)
+    assert engine.snapshot().readings["temperature"].quality == "INVALID"
+
+
+def test_same_timestamp_updates_do_not_rewrite_unchanged_time_checkpoint(config_factory, monkeypatch):
+    config = process_time_config(config_factory)
+    store = SQLiteStore(config_factory.sqlite_path, config.aggregation_storage_schema, {}, config.process_time_storage_schema)
+    store.initialize()
+    monkeypatch.setattr(ProcessProcessor, "_now", staticmethod(lambda: 0))
+    processor = ProcessProcessor(config, store)
+    processor.start()
+    saves = []
+    save = store.save_process_time_checkpoint
+
+    def checkpoint(*args):
+        saves.append(args[-1])
+        save(*args)
+
+    monkeypatch.setattr(store, "save_process_time_checkpoint", checkpoint)
+    processor.handle(SignalUpdate("temperature", 100, True, 1000, "temp", "test"))
+    processor.handle(SignalUpdate("temperature", 200, True, 1000, "temp", "test"))
+    processor.handle(TimeTick(1000))
+    assert saves == [1000]
+    processor.handle(TimeTick(2000))
+    assert saves == [1000, 2000]
+    assert processor.process_time_aggregator.accumulators["temperature_avg"].result("weighted_mean") == 200
 
 
 def test_process_time_tail_survives_restart_and_stops_without_backfill(config_factory, monkeypatch):

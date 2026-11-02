@@ -44,7 +44,7 @@ class ProcessorStateManager:
         self.observed_signals.clear()
         self.model_controller = create_model_controller(self.config.process)
         self.position = (
-            PositionTracker(self.config.position, self.config.speed_unit)
+            PositionTracker(self.config.position, self.config.speed_unit, self.config.signal_stale_overrides)
             if self.config.position is not None else None
         )
         variables = [
@@ -54,6 +54,7 @@ class ProcessorStateManager:
             Aggregator(
                 self.config.process_id, variables, self.config.aggregation.mode,
                 self.config.aggregation.interval, self.config.aggregation.stale_after_ms,
+                stale_overrides=self.derived_signals.stale_overrides,
             ) if self.config.aggregation.enabled else NullProductAggregator()
         )
         time_stream = self.config.streams.process_data_time
@@ -73,11 +74,13 @@ class ProcessorStateManager:
             variables = [*self.config.aggregation_variables, *self._spatial_derived_variables()]
             self.transport = GlobalTransportTracker(
                 self.config.position, self.config.speed_unit,
+                self.config.signal_stale_overrides,
             )
             self.spatial_aggregator = SpatialDistanceAggregator(
                 self.config.process_id, variables, self.config.aggregation.interval,
                 self.config.aggregation.stale_after_ms,
                 self.config.spatial.line_length_m,
+                stale_overrides=self.derived_signals.stale_overrides,
             )
             self.spatial_contexts.clear()
             self.spatial_drain_last_ts = None

@@ -15,7 +15,8 @@ def config_factory(tmp_path):
                 "description": "Test material aggregation service",
                 "version": "0.1.0",
             },
-            "process": {"id": "TEST_LINE", "model": "continuous"},
+            "process": {"id": "TEST_LINE", "model": "continuous",
+                        "stale_after_ms": 5000, "clock_skew_tolerance_ms": 0},
             "mqtt": {
                 "enabled": False, "host": "localhost", "client_id": "",
                 "payload_format": "value_array",

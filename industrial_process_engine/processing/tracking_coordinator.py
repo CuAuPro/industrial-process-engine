@@ -77,9 +77,12 @@ class TrackingCoordinator:
         ):
             return
         speed = self.signal_state.get(self.config.position.speed_signal)
+        timeout = self.config.signal_stale_overrides.get(
+            self.config.position.speed_signal, self.config.position.stale_after_ms,
+        )
         if (
             speed is None or not speed.quality
-            or timestamp_ms - speed.timestamp_ms > self.config.position.stale_after_ms
+            or timeout is not None and timestamp_ms - speed.timestamp_ms > timeout
         ):
             return
         try:
@@ -321,6 +324,9 @@ class TrackingCoordinator:
             self.store.persist_window(partial)
         if self.position is not None:
             self.position.pause_segment()
+        self._notify_segment_end(timestamp_ms, reason)
+
+    def _notify_segment_end(self, timestamp_ms: int, reason: str) -> None:
         self.store.log_event(
             timestamp_ms, self.config.process_id, "SEGMENT_END",
             f"Segment {self.aggregator.segment_no} ended: {reason}",
@@ -385,13 +391,13 @@ class TrackingCoordinator:
             "after_segment_start", self._hook_process(), segment_no, timestamp_ms,
         )
 
-    def _configured_segment_no(self) -> int | None:
+    def _configured_segment_no(self, *, for_start: bool = False) -> int | None:
         if not self._uses_segment_reset():
             return 1
-        value = self.pending_segment_signal_value
+        value = None if for_start else self.pending_segment_signal_value
         if value is None:
             signal = self.signal_state.get(self._segment_signal_name() or "")
-            value = signal.value if signal and signal.quality else self.last_segment_signal_value
+            value = signal.value if signal and signal.quality else (None if for_start else self.last_segment_signal_value)
         try:
             segment_no = int(value)
         except (TypeError, ValueError):

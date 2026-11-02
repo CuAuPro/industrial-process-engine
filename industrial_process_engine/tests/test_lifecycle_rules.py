@@ -35,3 +35,26 @@ def test_idle_start_rule_does_not_restart_active_material():
     state["metal"] = SignalValue(True, True, 3000)
     assert not evaluator.update(state, 3000, process_active=True)
     assert evaluator.update(state, 4000, process_active=False)[0].event_type == EventType.PROCESS_START
+
+
+@pytest.mark.parametrize("previous, old_quality, quality, active, expected", [
+    (18, True, True, True, True), (1, True, True, True, False),
+    (18, False, True, True, False), (18, True, False, True, False),
+    (18, True, True, False, False), (None, True, True, True, False),
+])
+def test_pass_return_rule_requires_a_valid_transition(previous, old_quality, quality, active, expected):
+    evaluator = LifecycleRuleEvaluator([RuleConfig(
+        when="pass_number == 1", previous_when="pass_number > 1",
+        event=EventType.PROCESS_END, only_when_active=True,
+    )])
+    events = evaluator.update({"pass_number": SignalValue(1, quality, 1000)}, 1000,
+                              process_active=active,
+                              previous_signal_state={"pass_number": SignalValue(previous, old_quality, 0)})
+    assert bool(events) is expected
+
+
+def test_transition_rule_rejects_debounce_and_conflicting_state_guards():
+    with pytest.raises(ValueError, match="debounced"):
+        RuleConfig(when="p == 1", previous_when="p > 1", event=EventType.PROCESS_END, debounce_ms=10)
+    with pytest.raises(ValueError, match="idle and active"):
+        RuleConfig(when="p == 1", event=EventType.PROCESS_END, only_when_active=True, only_when_idle=True)

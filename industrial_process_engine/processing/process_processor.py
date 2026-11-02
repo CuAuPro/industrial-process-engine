@@ -63,15 +63,19 @@ class ProcessProcessor(
         self.current_product: ProductContext | None = None
         self.current_products: tuple[ProductContext, ...] = ()
         self.position = (
-            PositionTracker(config.position, config.speed_unit)
+            PositionTracker(config.position, config.speed_unit, config.signal_stale_overrides)
             if config.position is not None else None
         )
         self.derived_signals = DerivedSignalEngine(
             derived_signals, config.signal_names, stale_after_ms=config.process.stale_after_ms,
+            clock_skew_tolerance_ms=config.process.clock_skew_tolerance_ms,
             stale_overrides={
-                name: signal.semantic.stale_after_ms
-                for name, signal in {**config.mapping_by_name, **dict(derived_signals or {})}.items()
-                if signal.semantic and "stale_after_ms" in signal.semantic.model_fields_set
+                **config.signal_stale_overrides,
+                **{
+                    name: signal.semantic.stale_after_ms
+                    for name, signal in dict(derived_signals or {}).items()
+                    if signal.semantic and "stale_after_ms" in signal.semantic.model_fields_set
+                },
             },
         )
         derived_variables = self._spatial_derived_variables()
@@ -83,6 +87,7 @@ class ProcessProcessor(
             Aggregator(
                 config.process_id, aggregation_variables, config.aggregation.mode,
                 config.aggregation.interval, config.aggregation.stale_after_ms,
+                stale_overrides=self.derived_signals.stale_overrides,
             ) if config.aggregation.enabled else NullProductAggregator()
         )
         time_variables = [*config.process_time_variables, *self.derived_signals.process_time_variables]
@@ -101,7 +106,7 @@ class ProcessProcessor(
             config.aggregation.enabled and config.aggregation.mode == "distance" and config.spatial is not None
         )
         self.transport = (
-            GlobalTransportTracker(config.position, config.speed_unit)
+            GlobalTransportTracker(config.position, config.speed_unit, config.signal_stale_overrides)
             if self.spatial_enabled and config.position is not None else None
         )
         self.spatial_aggregator = (
@@ -109,6 +114,7 @@ class ProcessProcessor(
                 config.process_id, aggregation_variables, config.aggregation.interval,
                 config.aggregation.stale_after_ms,
                 config.spatial.line_length_m,
+                stale_overrides=self.derived_signals.stale_overrides,
             ) if self.spatial_enabled else None
         )
         self.spatial_contexts: dict[str, tuple[ProductContext, ...]] = {}
