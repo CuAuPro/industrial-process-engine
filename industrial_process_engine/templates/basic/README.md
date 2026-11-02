@@ -130,9 +130,11 @@ QuestDB uses QWP (`ws::` or `wss::`) for ingestion and SQL and needs a QWP-capab
 server. Existing HTTP/ILP settings are unsupported. Synchronization is confirmed
 before local rows are marked synced; SQL schemas and deduplication keys stay in IPE.
 
-Secure OPC UA requires client certificate/key files and a trusted server certificate.
-Constructors never generate files or contact servers. Provision the server certificate
-separately and generate the client certificate explicitly before running the service:
+Secure OPC UA prepares missing/expired client certificate/key files automatically at
+first connection and reuses valid files. Defaults are relative to the working directory:
+`data/opcua/client-certificate.der` and `data/opcua/client-private-key.pem`. Persist
+`data/` to retain the trusted identity across restarts. Constructors do not write files.
+Provision the trusted server certificate separately. Optional manual preparation:
 
 ```python
 from industrial_connect.opcua import generate_application_certificate
@@ -143,6 +145,9 @@ generate_application_certificate(
 )
 ```
 
+`auto_generate_certificate` defaults to true; `force_certificate_regeneration` defaults
+to false and forces renewal only once per client instance, never on every reconnect.
+Disable automatic generation for externally managed encrypted private keys.
 Use the same `application_uri` in `opcua.connection`; approve the client certificate
 on the OPC UA server. Disabled sources do not open connections. Offline demos disable
 all external transports and use a separate SQLite database.

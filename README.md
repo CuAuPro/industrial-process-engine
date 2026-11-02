@@ -616,9 +616,12 @@ There are no aliases for the old flat settings or HTTP/ILP QuestDB transport.
 Use a QWP-capable QuestDB server. IPE marks data synced only after acknowledged flush;
 query visibility can lag acknowledgement. Failed packets retain their deduplication keys.
 
-Secure OPC UA requires provisioned client/key and pinned server certificates.
-Generate client files explicitly with industrial-connect's
-`generate_application_certificate`; constructors do not write files. Application hooks
+Secure OPC UA automatically prepares missing/expired client files at first connection
+and reuses valid files. Relative defaults live under `data/opcua/`.
+`auto_generate_certificate` defaults to true; `force_certificate_regeneration` defaults
+to false and applies once per client instance, not on each reconnect. Disable automatic
+generation for externally managed encrypted private keys. Provision the pinned server
+certificate separately. Constructors do not write files. Application hooks
 keep the same normalized `read_many(names, reason)` interface. Test injection now uses
 `opcua_connector_factory(config)` returning a connector, rather than an asyncua driver.
 

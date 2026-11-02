@@ -40,6 +40,8 @@ opcua:
     security_policy: None
     security_mode: None
     notification_capacity: 10000
+    auto_generate_certificate: true
+    force_certificate_regeneration: false
   enabled: false
 
 questdb:
