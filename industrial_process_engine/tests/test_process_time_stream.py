@@ -219,7 +219,7 @@ def test_repeated_good_mqtt_values_remain_fresh(config_factory, monkeypatch):
         MqttMappingConfig(
             source="mqtt", topic="test", id="temp", name="temperature", type="float",
         ),
-    ], MqttConfig(client_id="", payload_format="value_array"))
+    ], MqttConfig(payload_format="value_array"))
 
     for observed_at in range(0, 2_001, 500):
         batch = mqtt_adapter.parse("test", json.dumps({

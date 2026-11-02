@@ -3,13 +3,14 @@ from __future__ import annotations
 import math
 import os
 import re
-import socket
 from pathlib import Path
 from typing import Annotated, Any, Literal
-from urllib.parse import quote
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from industrial_connect.mqtt import MqttConfig as MqttConnection
+from industrial_connect.opcua import OpcUaConfig as OpcUaConnection
+from industrial_connect.db import QuestDbConfig as QuestDbConnection, SqliteConfig as SqliteConnection
 
 from industrial_process_engine.domain import EventType
 from industrial_process_engine.units import LINEAR_SPEED_UNITS, MeasurementUnit
@@ -33,9 +34,7 @@ class StrictConfigModel(BaseModel):
 
 class MqttConfig(StrictConfigModel):
     enabled: bool = True
-    host: str = "localhost"
-    port: int = 1883
-    client_id: str
+    connection: MqttConnection = Field(default_factory=lambda: MqttConnection(host="localhost"))
     payload_format: Literal["value_array", "flat"]
     values_path: str = Field(default="values", min_length=1)
     id_field: str = Field(default="id", min_length=1)
@@ -44,9 +43,6 @@ class MqttConfig(StrictConfigModel):
     item_timestamp_field: str = Field(default="t", min_length=1)
     envelope_timestamp_path: str = Field(default="timestamp", min_length=1)
     flat_timestamp_path: str = Field(default="Timestamp", min_length=1)
-    username: str | None = None
-    password: str | None = None
-    keepalive: int = 60
     qos: Literal[0, 1, 2] = 1
 
 
@@ -273,43 +269,14 @@ class LifecycleConfig(StrictConfigModel):
     rules: list[RuleConfig] = Field(default_factory=list)
 
 
-SecurityPolicy = Literal["none", "Basic256Sha256", "Aes128Sha256RsaOaep", "Aes256Sha256RsaPss"]
-SecurityMode = Literal["none", "Sign", "SignAndEncrypt"]
-
-
 class OpcUaConfig(StrictConfigModel):
     enabled: bool = False
-    endpoint: str = "opc.tcp://localhost:4840"
-    application_uri: str | None = Field(default=None, min_length=1)
-    timeout_s: float = Field(default=5.0, gt=0)
-    reconnect_interval_s: float = Field(default=5.0, gt=0)
+    connection: OpcUaConnection = Field(default_factory=lambda: OpcUaConnection(
+        endpoint="opc.tcp://localhost:4840", security_policy="None", security_mode="None",
+    ))
     publishing_interval_ms: float = Field(default=250.0, gt=0)
     sampling_interval_ms: float = Field(default=1000.0, gt=0)
     queue_size: int = Field(default=1, ge=1)
-    username: str | None = None
-    password: str | None = None
-    security_policy: SecurityPolicy = "none"
-    security_mode: SecurityMode = "none"
-    certificate_path: str | None = None
-    private_key_path: str | None = None
-    private_key_password: str | None = None
-    server_certificate_path: str | None = None
-
-    @model_validator(mode="after")
-    def validate_security(self) -> "OpcUaConfig":
-        secure_paths = (self.certificate_path, self.private_key_path, self.server_certificate_path)
-        if self.security_policy == "none":
-            if self.security_mode != "none" or any(secure_paths):
-                raise ValueError("OPC UA policy none requires mode none and no security certificates")
-        elif self.security_mode == "none":
-            raise ValueError("secured OPC UA policy requires Sign or SignAndEncrypt mode")
-        if bool(self.certificate_path) != bool(self.private_key_path):
-            raise ValueError("OPC UA client certificate and private key must be configured together")
-        if self.private_key_password and not self.private_key_path:
-            raise ValueError("OPC UA private key password requires a private key")
-        if self.password and not self.username:
-            raise ValueError("OPC UA password requires a username")
-        return self
 
 
 class TrackingConfig(StrictConfigModel):
@@ -471,7 +438,7 @@ class StreamsConfig(StrictConfigModel):
 
 class QuestDbConfig(StrictConfigModel):
     enabled: bool = False
-    client_conf: str = "http::addr=localhost:9000;"
+    connection: QuestDbConnection = Field(default_factory=lambda: QuestDbConnection(conf="ws::addr=localhost:9000;auto_flush=off;"))
     retry_interval_s: float = Field(default=30.0, gt=0)
     max_backoff_s: float = Field(default=300.0, gt=0)
     product_data_table: str | None = None
@@ -487,26 +454,11 @@ class QuestDbConfig(StrictConfigModel):
         ) if table is not None]
         if len(tables) != len(set(tables)):
             raise ValueError("QuestDB table names must be different")
-        if not re.match(r"^https?::", self.client_conf):
-            raise ValueError("QuestDB client_conf must use http:: or https::")
-        if not self.client_options.get("addr"):
-            raise ValueError("QuestDB client_conf requires addr")
         return self
 
-    @property
-    def client_options(self) -> dict[str, str]:
-        options_text = self.client_conf.split("::", 1)[1]
-        return {
-            key.strip(): value
-            for item in options_text.split(";")
-            if "=" in item
-            for key, value in [item.split("=", 1)]
-        }
 
-    @property
-    def query_url(self) -> str:
-        protocol = self.client_conf.split("::", 1)[0]
-        return f"{protocol}://{self.client_options['addr']}/exec"
+class StorageConfig(StrictConfigModel):
+    sqlite: SqliteConnection = Field(default_factory=lambda: SqliteConnection(database="data/l2.db", timeout=30))
 
 
 class LocalRetentionConfig(StrictConfigModel):
@@ -515,6 +467,7 @@ class LocalRetentionConfig(StrictConfigModel):
 
 
 class AppConfig(StrictConfigModel):
+    storage: StorageConfig = Field(default_factory=StorageConfig)
     service: ServiceConfig
     process: ProcessConfig
     mqtt: MqttConfig = Field(default_factory=MqttConfig)
@@ -739,14 +692,6 @@ class AppConfig(StrictConfigModel):
         return [mapping for mapping in self.opcua_mappings if mapping.subscribe]
 
     @property
-    def opcua_application_uri(self) -> str:
-        if self.opcua.application_uri is not None:
-            return self.opcua.application_uri
-        hostname = quote(socket.gethostname(), safe="-._~")
-        service_name = quote(self.service.name, safe="-._~")
-        return f"urn:{hostname}:{service_name}"
-
-    @property
     def mapping_by_name(self) -> dict[str, BaseMappingConfig]:
         return {mapping.name: mapping for mapping in self.mappings}
 
@@ -844,41 +789,30 @@ def load_config(path: str | Path) -> AppConfig:
     config_path = Path(path)
     with config_path.open("r", encoding="utf-8") as stream:
         raw: dict[str, Any] = yaml.safe_load(stream) or {}
-    return apply_environment(AppConfig.model_validate(raw))
+    return apply_environment(raw)
 
 
-def apply_environment(config: AppConfig) -> AppConfig:
-    """Apply deployment-only overrides without mixing them into line semantics."""
-    raw = config.model_dump(exclude_unset=True)
-    overrides: tuple[tuple[str, str, str, Any], ...] = (
-        ("MQTT_ENABLED", "mqtt", "enabled", _parse_bool),
-        ("MQTT_HOST", "mqtt", "host", str),
-        ("MQTT_PORT", "mqtt", "port", int),
-        ("MQTT_CLIENT_ID", "mqtt", "client_id", str),
-        ("MQTT_USERNAME", "mqtt", "username", str),
-        ("MQTT_PASSWORD", "mqtt", "password", str),
-        ("OPCUA_ENABLED", "opcua", "enabled", _parse_bool),
-        ("OPCUA_ENDPOINT", "opcua", "endpoint", str),
-        ("OPCUA_APPLICATION_URI", "opcua", "application_uri", str),
-        ("OPCUA_TIMEOUT_S", "opcua", "timeout_s", float),
-        ("OPCUA_RECONNECT_INTERVAL_S", "opcua", "reconnect_interval_s", float),
-        ("OPCUA_PUBLISHING_INTERVAL_MS", "opcua", "publishing_interval_ms", float),
-        ("OPCUA_SAMPLING_INTERVAL_MS", "opcua", "sampling_interval_ms", float),
-        ("OPCUA_USERNAME", "opcua", "username", str),
-        ("OPCUA_PASSWORD", "opcua", "password", str),
-        ("OPCUA_SECURITY_POLICY", "opcua", "security_policy", str),
-        ("OPCUA_SECURITY_MODE", "opcua", "security_mode", str),
-        ("OPCUA_CERTIFICATE_PATH", "opcua", "certificate_path", str),
-        ("OPCUA_PRIVATE_KEY_PATH", "opcua", "private_key_path", str),
-        ("OPCUA_PRIVATE_KEY_PASSWORD", "opcua", "private_key_password", str),
-        ("OPCUA_SERVER_CERTIFICATE_PATH", "opcua", "server_certificate_path", str),
-        ("QUESTDB_ENABLED", "questdb", "enabled", _parse_bool),
-        ("QUESTDB_CLIENT_CONF", "questdb", "client_conf", str),
+def apply_environment(raw: dict[str, Any]) -> AppConfig:
+    """Apply explicit deployment overrides before connector validation."""
+    for section, connection_type in (("mqtt", MqttConnection), ("opcua", OpcUaConnection), ("questdb", QuestDbConnection)):
+        settings = raw.setdefault(section, {})
+        connection = settings.get("connection", {})
+        # Defaults are application choices; all connection validation belongs to industrial-connect.
+        defaults = {
+            "mqtt": {"host": "localhost"},
+            "opcua": {"endpoint": "opc.tcp://localhost:4840", "security_policy": "None", "security_mode": "None"},
+            "questdb": {"conf": "ws::addr=localhost:9000;auto_flush=off;"},
+        }[section]
+        settings["connection"] = connection_type.from_mapping(defaults | connection)
+        if (value := os.getenv(section.upper() + "_ENABLED")) is not None:
+            settings["enabled"] = _parse_bool(value)
+    storage = raw.setdefault("storage", {})
+    storage["sqlite"] = SqliteConnection.from_mapping(
+        {"database": "data/l2.db", "timeout": 30} | storage.get("sqlite", {}),
     )
-    for environment_name, section, field_name, converter in overrides:
-        value = os.getenv(environment_name)
-        if value is not None:
-            raw.setdefault(section, {})[field_name] = converter(value)
+    for key in ("publishing_interval_ms", "sampling_interval_ms", "queue_size"):
+        if (value := os.getenv("OPCUA_" + key.upper())) is not None:
+            raw["opcua"][key] = int(value) if key == "queue_size" else float(value)
     return AppConfig.model_validate(raw)
 
 

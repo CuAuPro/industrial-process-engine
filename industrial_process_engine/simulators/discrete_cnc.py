@@ -81,13 +81,12 @@ def publish(args: argparse.Namespace) -> None:
                 print(message.topic, message.json())
             else:
                 payload = {**message.payload, "Timestamp": time.time_ns() // 1_000_000}
-                client.publish(message.topic, PublishedMessage(message.topic, payload).json(), qos=args.qos).wait_for_publish()
+                client.publish(message.topic, PublishedMessage(message.topic, payload).json(), qos=args.qos, wait=True)
             if not args.no_sleep:
                 time.sleep(args.interval_s)
     finally:
         if client is not None:
-            client.loop_stop()
-            client.disconnect()
+                client.close()
 
 
 def parse_args() -> argparse.Namespace:

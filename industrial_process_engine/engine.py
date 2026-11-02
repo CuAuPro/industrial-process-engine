@@ -44,12 +44,11 @@ class _StorageResetRequest:
 
 
 class ProcessEngine:
-    DEFAULT_SQLITE_PATH = "data/l2.db"
     RETENTION_INTERVAL_S = 3_600
 
     def __init__(
         self, config: AppConfig, *, sqlite_path: str | None = None,
-        opcua_client_factory: Callable[..., Any] | None = None,
+        opcua_connector_factory: Callable[..., Any] | None = None,
         hooks: ProcessHooks | None = None,
         derived_signals: Mapping[str, DerivedSignal] | None = None,
         product_fields: Mapping[str, ProductField] | None = None,
@@ -59,7 +58,7 @@ class ProcessEngine:
         self.hooks = hooks or ProcessHooks()
         self._service_started_ts = time.time_ns() // 1_000_000
         self._service_started_monotonic = time.monotonic()
-        database_path = sqlite_path or self.DEFAULT_SQLITE_PATH
+        database_path = sqlite_path or config.storage.sqlite.database
         derived_engine = DerivedSignalEngine(derived_signals, config.signal_names)
         signal_names = config.signal_names | set(derived_engine.derived_signals)
         product_variables = [
@@ -102,6 +101,7 @@ class ProcessEngine:
         summary_schema = product_engine.storage_schema
         self.store = SQLiteStore(
             database_path, product_schema, summary_schema, process_time_schema,
+            connection_config=config.storage.sqlite,
         )
         self.queue: queue.Queue[Any] = queue.Queue(maxsize=10_000)
         self.adapter = MqttJsonAdapter(
@@ -109,9 +109,7 @@ class ProcessEngine:
         )
         self.mqtt = MqttInput(config, self.adapter, self.queue) if config.mqtt.enabled else None
         self.opcua = OpcUaClient(
-            config.opcua, config.opcua_mappings, self.queue, opcua_client_factory,
-            application_uri=config.opcua_application_uri,
-            application_name=config.service.title,
+            config.opcua, config.opcua_mappings, self.queue, opcua_connector_factory,
         ) if config.opcua.enabled else None
         self.processor = ProcessProcessor(
             config, self.store, derived_signals=derived_signals, product_fields=merged_fields,
@@ -295,6 +293,7 @@ class ProcessEngine:
             self.queue.put(ControlCommand(CommandType.STOP))
         self.queue.join()
         self.sync_worker.stop()
+        self.sink.close()
         self._worker_stop.set()
         self.queue.put(None)
         if self._worker:

@@ -31,7 +31,7 @@ class SyncWorker:
         self._stop.set()
         self._wake.set()
         if self._thread:
-            self._thread.join(timeout=10)
+            self._thread.join()
 
     def wake(self) -> None:
         self._wake.set()

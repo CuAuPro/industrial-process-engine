@@ -40,17 +40,29 @@ process:
     - force_actual
 
 mqtt:
+  connection:
+    host: localhost
+    port: 1883
+    client_id: rolling-mill-engine
+    tls: false
+    notification_capacity: 10000
   enabled: true
   payload_format: flat
   flat_timestamp_path: Timestamp
-  host: localhost
-  port: 1883
-  client_id: rolling-mill-engine
   qos: 1
+
 opcua:
+  connection:
+    security_policy: None
+    security_mode: None
+    notification_capacity: 10000
   enabled: false
+
 questdb:
+  connection:
+    conf: ws::addr=localhost:9000;auto_flush=off;
   enabled: false
+
 mappings:
   - source: mqtt
     topic: demo/rolling-mill/process

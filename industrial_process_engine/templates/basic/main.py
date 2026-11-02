@@ -24,7 +24,7 @@ def main() -> None:
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
     engine = ProcessEngine(
-        config, sqlite_path="data/process.db",
+        config,
         hooks=AppHooks(), derived_signals=derived_signals, product_fields=product_fields,
         consumption_metrics=consumption_metrics,
     )

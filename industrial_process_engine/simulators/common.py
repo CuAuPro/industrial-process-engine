@@ -36,11 +36,9 @@ def retimestamp_value_array(message: PublishedMessage, timestamp_ms: int) -> Pub
 
 
 def mqtt_client(args: Any) -> Any:
-    import paho.mqtt.client as mqtt
+    from industrial_connect.mqtt import MqttClient, MqttConfig
 
-    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=args.client_id)
-    if args.username:
-        client.username_pw_set(args.username, args.password)
-    client.connect(args.host, args.port, keepalive=60)
-    client.loop_start()
+    client = MqttClient(MqttConfig(host=args.host, port=args.port, tls=False,
+        client_id=args.client_id, username=args.username, password=args.password))
+    client.connect()
     return client

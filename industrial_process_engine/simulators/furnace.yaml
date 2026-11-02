@@ -26,16 +26,28 @@ process:
     - furnace_temperature_c
 
 mqtt:
+  connection:
+    host: localhost
+    port: 1883
+    client_id: furnace-engine
+    tls: false
+    notification_capacity: 10000
   enabled: true
   payload_format: flat
-  host: localhost
-  port: 1883
-  client_id: furnace-engine
   qos: 1
+
 opcua:
+  connection:
+    security_policy: None
+    security_mode: None
+    notification_capacity: 10000
   enabled: false
+
 questdb:
+  connection:
+    conf: ws::addr=localhost:9000;auto_flush=off;
   enabled: false
+
 mappings:
   - source: mqtt
     topic: demo/furnace/process

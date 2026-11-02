@@ -182,14 +182,12 @@ def publish(args: argparse.Namespace) -> None:
                     last_live_timestamp_ms + 1, time.time_ns() // 1_000_000,
                 )
                 message = retimestamp_value_array(message, last_live_timestamp_ms)
-                info = client.publish(message.topic, message.json(), qos=args.qos)
-                info.wait_for_publish()
+                client.publish(message.topic, message.json(), qos=args.qos, wait=True)
             if not args.no_sleep:
                 time.sleep(args.interval_s)
     finally:
         if client is not None:
-            client.loop_stop()
-            client.disconnect()
+                client.close()
 
 
 def parse_args() -> argparse.Namespace:

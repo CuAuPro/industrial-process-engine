@@ -17,7 +17,7 @@ def test_init_project_creates_valid_config_without_overwriting(tmp_path):
     assert config.service.name == "my_line"
     assert config.process.id == "MY_LINE"
     assert (project / "requirements.txt").read_text(encoding="utf-8").strip() == "industrial-process-engine"
-    assert (project / "requirements-dev.txt").read_text(encoding="utf-8").startswith("-e ../industrial_process_engine")
+    assert (project / "requirements-dev.txt").read_text(encoding="utf-8").startswith("-e ../../industrial-connect[mqtt,opcua,questdb]")
     assert (project / "application/derived_signals.py").is_file()
     assert (project / "application/product_fields.py").is_file()
     assert (project / "application/consumption_metrics.py").is_file()

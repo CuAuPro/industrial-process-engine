@@ -574,3 +574,56 @@ python manage.py publish --repository testpypi
 Use `python manage.py patch`, `minor`, or `major` to bump the version before a new
 release; add `--publish` to upload in the same command. The distribution and
 import names are `industrial-process-engine` and `industrial_process_engine`.
+
+## Shared connectivity
+
+Install local development dependencies with `python -m pip install -r requirements-dev.txt`.
+The expected checkout layout is `projects/industrial-connect` beside
+`projects/ot-l2/industrial_process_engine`. The connector package is editable and
+provides MQTT, OPC UA, QuestDB QWP and SQLite resource management. IPE contains only
+payload/signal adapters and process-specific SQL schemas and delivery policy.
+
+```yaml
+mqtt:
+  enabled: true
+  connection:
+    host: localhost
+    port: 1883
+    tls: false
+    notification_capacity: 10000
+  payload_format: value_array
+opcua:
+  enabled: false
+  connection:
+    endpoint: opc.tcp://localhost:4840
+    security_policy: None
+    security_mode: None
+  publishing_interval_ms: 250
+  sampling_interval_ms: 1000
+questdb:
+  enabled: false
+  connection:
+    conf: 'ws::addr=localhost:9000;auto_flush=off;'
+storage:
+  sqlite:
+    database: data/l2.db
+    timeout: 30
+```
+
+Environment overrides use connector field names (`OPCUA_TIMEOUT`,
+`OPCUA_RECONNECT_INTERVAL`, `OPCUA_CERTIFICATE`, `QUESTDB_CONF`, `SQLITE_DATABASE`).
+There are no aliases for the old flat settings or HTTP/ILP QuestDB transport.
+Use a QWP-capable QuestDB server. IPE marks data synced only after acknowledged flush;
+query visibility can lag acknowledgement. Failed packets retain their deduplication keys.
+
+Secure OPC UA requires provisioned client/key and pinned server certificates.
+Generate client files explicitly with industrial-connect's
+`generate_application_certificate`; constructors do not write files. Application hooks
+keep the same normalized `read_many(names, reason)` interface. Test injection now uses
+`opcua_connector_factory(config)` returning a connector, rather than an asyncua driver.
+
+The normal test suite includes an in-process OPC UA server and broker-free application
+replays. To also run the disposable-service checks, set `IPE_TEST_MQTT_PORT` to the
+local broker port and `IPE_TEST_QUESTDB_CONF` to the local QWP connection string, then
+run `python -m pytest industrial_process_engine/tests/test_connectivity_services.py`.
+Each run uses unique topics/tables and removes its QuestDB tables afterward.

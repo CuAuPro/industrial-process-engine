@@ -154,32 +154,10 @@ def test_distance_position_can_use_subscribed_opcua_but_not_on_demand(config_fac
         type(config_factory()).model_validate(raw)
 
 
-def test_secured_opcua_allows_server_managed_certificate_configuration(config_factory):
-    raw = config_factory().model_dump()
-    raw["opcua"].update({
-        "security_policy": "Basic256Sha256", "security_mode": "SignAndEncrypt",
-    })
-    config = type(config_factory()).model_validate(raw)
-    assert config.opcua.security_mode == "SignAndEncrypt"
-    assert config.opcua.certificate_path is None
-
-    raw["opcua"]["certificate_path"] = "certs/client.der"
-    with pytest.raises(ValidationError, match="configured together"):
-        type(config_factory()).model_validate(raw)
 
 
-def test_opcua_application_uri_defaults_to_hostname_and_service(config_factory, monkeypatch):
-    monkeypatch.setattr(config_module.socket, "gethostname", lambda: "FURNACE-PC")
-    config = config_factory()
-
-    assert config.opcua_application_uri == "urn:FURNACE-PC:test_l2"
 
 
-def test_opcua_application_uri_can_be_overridden(config_factory, monkeypatch):
-    explicit_uri = "urn:plant:line-client"
-    monkeypatch.setenv("OPCUA_APPLICATION_URI", explicit_uri)
-
-    assert apply_environment(config_factory()).opcua_application_uri == explicit_uri
 
 
 def test_duplicate_mapping_is_rejected(config_factory):
@@ -213,16 +191,12 @@ def test_output_name_defaults_to_signal_and_can_be_overridden(config_factory):
     ]
 
 
-def test_mqtt_client_id_must_be_present_but_may_be_empty():
-    with pytest.raises(ValidationError):
-        MqttConfig()
-    assert MqttConfig(client_id="", payload_format="value_array").client_id == ""
 
 
 def test_mqtt_payload_format_is_explicit():
     with pytest.raises(ValidationError, match="payload_format"):
-        MqttConfig(client_id="")
-    assert MqttConfig(client_id="", payload_format="flat").payload_format == "flat"
+        MqttConfig()
+    assert MqttConfig(payload_format="flat").payload_format == "flat"
 
 
 def test_mapping_type_is_explicitly_required():
@@ -310,7 +284,7 @@ def test_deployment_environment_overrides_connections(config_factory, monkeypatc
     monkeypatch.setenv("MQTT_PORT", "2883")
     monkeypatch.setenv("MQTT_CLIENT_ID", "scl-production")
     monkeypatch.setenv("QUESTDB_ENABLED", "true")
-    monkeypatch.setenv("QUESTDB_CLIENT_CONF", "http::addr=questdb:9000;")
+    monkeypatch.setenv("QUESTDB_CONF", "ws::addr=questdb:9000;")
     monkeypatch.setenv("OPCUA_ENABLED", "true")
     monkeypatch.setenv("OPCUA_ENDPOINT", "opc.tcp://plc:4840")
     monkeypatch.setenv("OPCUA_PUBLISHING_INTERVAL_MS", "400")
@@ -320,25 +294,22 @@ def test_deployment_environment_overrides_connections(config_factory, monkeypatc
         "enabled": False,
         "product_data_table": "line_data",
         "product_summary_table": "line_summary",
-    }))
-    assert config.mqtt.host == "broker.internal"
+    }).model_dump(exclude_unset=True))
+    assert config.mqtt.connection.host == "broker.internal"
     assert config.mqtt.enabled is True
-    assert config.mqtt.port == 2883
-    assert config.mqtt.client_id == "scl-production"
+    assert config.mqtt.connection.port == 2883
+    assert config.mqtt.connection.client_id == "scl-production"
     assert config.questdb.enabled is True
-    assert config.questdb.client_conf == "http::addr=questdb:9000;"
+    assert config.questdb.connection.conf == "ws::addr=questdb:9000;"
     assert config.questdb.product_data_table == "line_data"
     assert config.questdb.process_data_time_table is None
     assert config.questdb.product_summary_table == "line_summary"
     assert config.opcua.enabled is True
-    assert config.opcua.endpoint == "opc.tcp://plc:4840"
-    assert config.opcua.username == "reader"
+    assert config.opcua.connection.endpoint == "opc.tcp://plc:4840"
+    assert config.opcua.connection.username == "reader"
     assert config.opcua.publishing_interval_ms == 400
 
 
-def test_questdb_requires_http_client_configuration():
-    with pytest.raises(ValidationError, match="must use http:: or https::"):
-        QuestDbConfig(client_conf="tcp::addr=questdb:9009;")
 
 
 def test_enabled_questdb_requires_only_used_table_names(config_factory):

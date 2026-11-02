@@ -17,10 +17,7 @@ def config_factory(tmp_path):
             },
             "process": {"id": "TEST_LINE", "model": "continuous",
                         "stale_after_ms": 5000, "clock_skew_tolerance_ms": 0},
-            "mqtt": {
-                "enabled": False, "host": "localhost", "client_id": "",
-                "payload_format": "value_array",
-            },
+            "mqtt": {'connection': {'host': "localhost"}, "enabled": False, "payload_format": "value_array"},
             "mappings": [
                 {"source": "mqtt", "topic": "process", "id": "pos", "name": "position", "type": "float"},
                 {

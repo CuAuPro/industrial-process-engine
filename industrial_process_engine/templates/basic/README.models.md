@@ -6,7 +6,7 @@ then update application fields, derived calculations, hooks and tests together.
 
 ## Python setup
 
-Use Python 3.10 or newer. Run these commands from this project's directory.
+Use Python 3.12 or newer. Run these commands from this project's directory.
 
 ```sh
 python -m venv .venv
@@ -67,3 +67,36 @@ Keep credentials in ignored `.env`, copied from `.env.example`. Generic Docker
 and pipeline files are provided; review registry, source and deployment settings
 before using them. Current examples are commissioning references, not validated
 plant lifecycle definitions.
+
+## Shared connectivity
+
+Python 3.12+ is required. MQTT, OPC UA, QuestDB and SQLite connections are owned
+by `industrial-connect`; IPE owns signal mapping, processing and persistence rules.
+For local development, keep `industrial-connect/` beside `ot-l2/` and install
+`requirements-dev.txt` to use both libraries in editable mode.
+
+Connection settings live under `mqtt.connection`, `opcua.connection`,
+`questdb.connection`, and `storage.sqlite`. Environment variables override YAML
+using industrial-connect field names, for example `OPCUA_TIMEOUT`,
+`OPCUA_CERTIFICATE`, `QUESTDB_CONF` and `SQLITE_DATABASE`.
+MQTT explicitly selects TLS; omitting `client_id` generates an identity.
+QuestDB uses QWP (`ws::` or `wss::`) for ingestion and SQL and needs a QWP-capable
+server. Existing HTTP/ILP settings are unsupported. Synchronization is confirmed
+before local rows are marked synced; SQL schemas and deduplication keys stay in IPE.
+
+Secure OPC UA requires client certificate/key files and a trusted server certificate.
+Constructors never generate files or contact servers. Provision the server certificate
+separately and generate the client certificate explicitly before running the service:
+
+```python
+from industrial_connect.opcua import generate_application_certificate
+
+generate_application_certificate(
+    "data/opcua/client-private-key.pem", "data/opcua/client-certificate.der",
+    application_uri="urn:__SERVICE_NAME__",
+)
+```
+
+Use the same `application_uri` in `opcua.connection`; approve the client certificate
+on the OPC UA server. Disabled sources do not open connections. Offline demos disable
+all external transports and use a separate SQLite database.

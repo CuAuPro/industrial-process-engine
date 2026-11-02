@@ -41,9 +41,11 @@ process:
 
 mqtt:
   enabled: false
-  host: localhost
-  port: 1883
-  client_id: process-engine
+  connection:
+    host: localhost
+    port: 1883
+    tls: false
+    client_id: process-engine
   payload_format: value_array  # value_array | flat
 
 opcua:
@@ -51,7 +53,8 @@ opcua:
 
 questdb:
   enabled: false
-  client_conf: "http::addr=localhost:9000;"
+  connection:
+    conf: "ws::addr=localhost:9000;auto_flush=off;"
   product_summary_table: product_summary
 
 mappings: []
@@ -66,34 +69,38 @@ enabled, `process_data_time_table` when process time is enabled, and
 
 ### Environment variables
 
-All supported deployment overrides are listed below. They are optional and override the
+Common deployment overrides are listed below. All industrial-connect connection fields
+are also available using their uppercase environment names. They are optional and override the
 corresponding YAML value:
 
 | Variable | YAML field |
 |---|---|
 | `MQTT_ENABLED` | `mqtt.enabled` |
-| `MQTT_HOST` | `mqtt.host` |
-| `MQTT_PORT` | `mqtt.port` |
-| `MQTT_CLIENT_ID` | `mqtt.client_id` |
-| `MQTT_USERNAME` | `mqtt.username` |
-| `MQTT_PASSWORD` | `mqtt.password` |
+| `MQTT_HOST` | `mqtt.connection.host` |
+| `MQTT_TLS` | `mqtt.connection.tls` |
+| `MQTT_PORT` | `mqtt.connection.port` |
+| `MQTT_CLIENT_ID` | `mqtt.connection.client_id` |
+| `MQTT_USERNAME` | `mqtt.connection.username` |
+| `MQTT_PASSWORD` | `mqtt.connection.password` |
 | `OPCUA_ENABLED` | `opcua.enabled` |
-| `OPCUA_ENDPOINT` | `opcua.endpoint` |
-| `OPCUA_APPLICATION_URI` | `opcua.application_uri` |
-| `OPCUA_TIMEOUT_S` | `opcua.timeout_s` |
-| `OPCUA_RECONNECT_INTERVAL_S` | `opcua.reconnect_interval_s` |
+| `OPCUA_ENDPOINT` | `opcua.connection.endpoint` |
+| `OPCUA_APPLICATION_URI` | `opcua.connection.application_uri` |
+| `OPCUA_TIMEOUT` | `opcua.connection.timeout` |
+| `OPCUA_RECONNECT_INTERVAL` | `opcua.connection.reconnect_interval` |
 | `OPCUA_PUBLISHING_INTERVAL_MS` | `opcua.publishing_interval_ms` |
 | `OPCUA_SAMPLING_INTERVAL_MS` | `opcua.sampling_interval_ms` |
-| `OPCUA_USERNAME` | `opcua.username` |
-| `OPCUA_PASSWORD` | `opcua.password` |
-| `OPCUA_SECURITY_POLICY` | `opcua.security_policy` |
-| `OPCUA_SECURITY_MODE` | `opcua.security_mode` |
-| `OPCUA_CERTIFICATE_PATH` | `opcua.certificate_path` |
-| `OPCUA_PRIVATE_KEY_PATH` | `opcua.private_key_path` |
-| `OPCUA_PRIVATE_KEY_PASSWORD` | `opcua.private_key_password` |
-| `OPCUA_SERVER_CERTIFICATE_PATH` | `opcua.server_certificate_path` |
+| `OPCUA_USERNAME` | `opcua.connection.username` |
+| `OPCUA_PASSWORD` | `opcua.connection.password` |
+| `OPCUA_SECURITY_POLICY` | `opcua.connection.security_policy` |
+| `OPCUA_SECURITY_MODE` | `opcua.connection.security_mode` |
+| `OPCUA_CERTIFICATE` | `opcua.connection.certificate` |
+| `OPCUA_PRIVATE_KEY` | `opcua.connection.private_key` |
+| `OPCUA_PRIVATE_KEY_PASSWORD` | `opcua.connection.private_key_password` |
+| `OPCUA_SERVER_CERTIFICATE` | `opcua.connection.server_certificate` |
+| `SQLITE_DATABASE` | `storage.sqlite.database` |
+| `SQLITE_TIMEOUT` | `storage.sqlite.timeout` |
 | `QUESTDB_ENABLED` | `questdb.enabled` |
-| `QUESTDB_CLIENT_CONF` | `questdb.client_conf` (address and optional credentials) |
+| `QUESTDB_CONF` | `questdb.connection.conf` (address and optional credentials) |
 
 Boolean values accept `1/0`, `true/false`, `yes/no`, or `on/off` (case-insensitive).
 `load_env()` reads `.env` beside the running entry-point script by default and preserves

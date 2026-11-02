@@ -281,13 +281,11 @@ def publish(args: argparse.Namespace) -> None:
             if client is None:
                 print(message.topic, message.json())
             else:
-                info = client.publish(message.topic, message.json(), qos=args.qos)
-                info.wait_for_publish()
+                client.publish(message.topic, message.json(), qos=args.qos, wait=True)
             previous_timestamp_ms = current_timestamp_ms
     finally:
         if client is not None:
-            client.loop_stop()
-            client.disconnect()
+                client.close()
 
 
 def parse_args() -> argparse.Namespace:

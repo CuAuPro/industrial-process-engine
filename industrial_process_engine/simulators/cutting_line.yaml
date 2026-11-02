@@ -13,14 +13,26 @@ process:
   product_kind: material  # Product identity type, e.g. coil, piece or slab.
 
 mqtt:
+  connection:
+    host: localhost
+    client_id: cutting-line-engine
+    tls: false
+    notification_capacity: 10000
   enabled: true
   payload_format: flat
-  host: localhost
-  client_id: cutting-line-engine
+
 opcua:
+  connection:
+    security_policy: None
+    security_mode: None
+    notification_capacity: 10000
   enabled: false
+
 questdb:
+  connection:
+    conf: ws::addr=localhost:9000;auto_flush=off;
   enabled: false
+
 mappings:
   - {source: mqtt, topic: demo/cutting/process, id: RunActive, name: run_active, type: bool, true_event: PROCESS_START, false_event: PROCESS_END}
   - {source: mqtt, topic: demo/cutting/process, id: CutForce, name: cut_force, type: float, outputs: {process_data_time: [{name: cut_force_max, calculation: max, output_type: double}]}}

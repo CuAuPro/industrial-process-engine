@@ -1,2 +1,3 @@
+-e ../../industrial-connect[mqtt,opcua,questdb]
 -e ../industrial_process_engine
 pytest>=8.3,<9

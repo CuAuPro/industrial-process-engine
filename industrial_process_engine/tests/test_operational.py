@@ -444,7 +444,7 @@ def test_loading_preserves_shared_timeout_and_omitted_metadata(tmp_path):
     path.write_text("""service: {name: test, title: Test, description: Test, version: '0.1.0'}
 process: {id: TEST, model: continuous, stale_after_ms: 30000}
 streams: {product_data: {enabled: false}}
-mqtt: {enabled: false, client_id: test, payload_format: value_array}
+mqtt: {enabled: false, payload_format: value_array}
 questdb: {enabled: false}
 mappings:
   - {source: mqtt, topic: test, id: Temp, name: temperature, type: float, semantic: {category: context}}

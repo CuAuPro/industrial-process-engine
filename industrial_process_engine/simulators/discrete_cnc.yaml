@@ -34,14 +34,26 @@ process:
     - oil_pressure
 
 mqtt:
+  connection:
+    host: localhost
+    client_id: discrete-cnc-engine
+    tls: false
+    notification_capacity: 10000
   enabled: true
   payload_format: flat
-  host: localhost
-  client_id: discrete-cnc-engine
+
 opcua:
+  connection:
+    security_policy: None
+    security_mode: None
+    notification_capacity: 10000
   enabled: false
+
 questdb:
+  connection:
+    conf: ws::addr=localhost:9000;auto_flush=off;
   enabled: false
+
 mappings:
   - {source: mqtt, topic: demo/cnc/process, id: CycleElapsedS, name: cycle_elapsed_s, type: float, unit: s}
   - {source: mqtt, topic: demo/cnc/process, id: SpindleLoad, name: spindle_load, type: float, outputs: {process_data_time: [{name: spindle_load_max, calculation: max, output_type: double}]}}

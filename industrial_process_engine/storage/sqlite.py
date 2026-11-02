@@ -5,6 +5,8 @@ import re
 import sqlite3
 import uuid
 from contextlib import contextmanager
+from dataclasses import replace
+from industrial_connect.db import SqliteConfig, sqlite_connection
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -33,8 +35,10 @@ class SQLiteStore:
     def __init__(
         self, path: str, product_schema: dict[str, str], summary_schema: dict[str, str] | None = None,
         process_time_schema: dict[str, str] | None = None,
+        *, connection_config: SqliteConfig | None = None,
     ) -> None:
         self.path = Path(path)
+        self.connection_config = replace(connection_config, database=str(path)) if connection_config else SqliteConfig(database=str(path), timeout=30)
         self.product_schema = product_schema
         self.summary_schema = summary_schema or {}
         self.process_time_schema = process_time_schema or {}
@@ -51,14 +55,8 @@ class SQLiteStore:
 
     @contextmanager
     def connection(self) -> Iterator[sqlite3.Connection]:
-        connection = sqlite3.connect(self.path, timeout=30, isolation_level=None)
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA foreign_keys=ON")
-        connection.execute("PRAGMA busy_timeout=30000")
-        try:
+        with sqlite_connection(self.connection_config, row_factory=sqlite3.Row) as connection:
             yield connection
-        finally:
-            connection.close()
 
     @staticmethod
     def _dynamic_columns(schema: dict[str, str], types: dict[str, str]) -> str:

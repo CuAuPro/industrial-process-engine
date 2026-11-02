@@ -9,7 +9,7 @@ from industrial_process_engine.input.mqtt_json_adapter import MqttJsonAdapter
 
 def adapter(mappings, payload_format="value_array", **config):
     return MqttJsonAdapter(mappings, MqttConfig(
-        client_id="", payload_format=payload_format, **config,
+        payload_format=payload_format, **config,
     ))
 
 
@@ -92,7 +92,7 @@ def test_parses_flat_product_tag_on_lifecycle_topic(monkeypatch):
         lambda: 1_250_000_000,
     )
     mqtt_adapter = MqttJsonAdapter(
-        [], MqttConfig(client_id="", payload_format="flat"),
+        [], MqttConfig(payload_format="flat"),
         MqttProductTopicsConfig(
             enter_topic="furnace/product/enter",
             exit_topic="furnace/product/exit",
@@ -110,7 +110,7 @@ def test_parses_flat_product_tag_on_lifecycle_topic(monkeypatch):
 
 def test_parses_parent_product_ids_from_lifecycle_topic():
     mqtt_adapter = MqttJsonAdapter(
-        [], MqttConfig(client_id="", payload_format="flat"),
+        [], MqttConfig(payload_format="flat"),
         MqttProductTopicsConfig(
             enter_topic="cut/product/enter", exit_topic="cut/product/exit",
         ),
@@ -127,7 +127,7 @@ def test_parses_parent_product_ids_from_lifecycle_topic():
 
 def test_rejects_empty_product_id_on_lifecycle_topic():
     mqtt_adapter = MqttJsonAdapter(
-        [], MqttConfig(client_id="", payload_format="flat"),
+        [], MqttConfig(payload_format="flat"),
         MqttProductTopicsConfig(
             enter_topic="furnace/product/enter",
             exit_topic="furnace/product/exit",
@@ -141,7 +141,7 @@ def test_rejects_empty_product_id_on_lifecycle_topic():
 
 def test_parses_value_array_product_tag_with_quality_and_timestamp():
     mqtt_adapter = MqttJsonAdapter(
-        [], MqttConfig(client_id="", payload_format="value_array"),
+        [], MqttConfig(payload_format="value_array"),
         MqttProductTopicsConfig(
             enter_topic="furnace/product/enter",
             exit_topic="furnace/product/exit",

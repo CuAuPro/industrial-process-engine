@@ -52,8 +52,9 @@ def init_project(path: Path, model: str = "cycle", template_name: str | None = N
                 content = files("industrial_process_engine.simulators").joinpath(config_name + ".yaml").read_text(encoding="utf-8")
                 original = yaml.safe_load(content)
                 for section, key, value in (("service", "name", "__SERVICE_NAME__"), ("service", "title", "__SERVICE_NAME__"),
-                                            ("process", "id", "__PROCESS_ID__"), ("mqtt", "client_id", "__SERVICE_NAME__")):
+                                            ("process", "id", "__PROCESS_ID__")):
                     content = content.replace(original[section][key], value)
+                content = content.replace(original["mqtt"]["connection"]["client_id"], "__SERVICE_NAME__")
             elif filename == "README.md":
                 content = template.joinpath("README.models.md").read_text(encoding="utf-8")
             elif filename == "application/product_fields.py":

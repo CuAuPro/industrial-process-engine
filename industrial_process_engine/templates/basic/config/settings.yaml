@@ -27,14 +27,26 @@ process:
       name: expected_duration_s  # Existing normalized signal name or registered product field name.
 
 mqtt:
+  connection:
+    host: localhost
+    client_id: __SERVICE_NAME__
+    tls: false
+    notification_capacity: 10000
   enabled: true
-  host: localhost
-  client_id: __SERVICE_NAME__
   payload_format: flat
+
 opcua:
+  connection:
+    security_policy: None
+    security_mode: None
+    notification_capacity: 10000
   enabled: false
+
 questdb:
+  connection:
+    conf: ws::addr=localhost:9000;auto_flush=off;
   enabled: false
+
 mappings:
   - {source: mqtt, topic: demo/cnc/process, id: CycleElapsedS, name: cycle_elapsed_s, type: float, unit: s}
   - source: mqtt
@@ -74,3 +86,8 @@ streams:
   process_data_time:
     enabled: true
     interval_s: 5.0
+
+storage:
+  sqlite:
+    database: data/process.db
+    timeout: 30
