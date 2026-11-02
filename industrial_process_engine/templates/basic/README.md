@@ -35,7 +35,7 @@ python -m pip install -r requirements.txt
 For development, keep the engine checkout at `../industrial_process_engine` and
 install `requirements-dev.txt` instead of `requirements.txt`. This uses editable
 engine sources and installs the test tools. Run tests with `python -m pytest`.
-Copy `.env.example` to `.env` if you need connection overrides; review
+Copy `.env.example` to `.env` only for credentials or runtime overrides; review
 `config/settings.yaml` before running `python main.py`.
 Reactivate the environment in each new terminal; leave it with `deactivate`.
 
@@ -77,10 +77,10 @@ without a broker. Its topics match `config/settings.yaml`; update that file
 when connecting the application to your own process.
 
 The API docs are at http://127.0.0.1:8080/docs. `.env` is ignored by Git;
-uncomment only the overrides you need.
+uncomment only the credentials or runtime overrides you need.
 
-For a local Docker build, set `MQTT_HOST` in `.env` to a broker reachable from
-the container, then run:
+For a local Docker build, set `mqtt.connection.host` in `config/settings.yaml`
+to a broker reachable from the container, then run:
 
 ```sh
 docker compose -f docker-compose.yaml -f docker-compose.dev.yml up --build
@@ -122,9 +122,13 @@ For local development, keep `industrial-connect/` beside `ot-l2/` and install
 `requirements-dev.txt` to use both libraries in editable mode.
 
 Connection settings live under `mqtt.connection`, `opcua.connection`,
-`questdb.connection`, and `storage.sqlite`. Environment variables override YAML
-using industrial-connect field names, for example `OPCUA_TIMEOUT`,
-`OPCUA_CERTIFICATE`, `QUESTDB_CONF` and `SQLITE_DATABASE`.
+`questdb.connection`, and `storage.sqlite`. YAML owns stable, non-secret settings:
+hosts, ports, TLS/security, certificate paths, generation flags, timeouts and sampling.
+`.env` is optional and holds credentials plus runtime/container overrides. Usernames may
+accompany passwords there. QuestDB authentication uses `QUESTDB_CONF` because the native
+client keeps its credentials in the connection string; otherwise leave that string in YAML.
+Explicit deployment environment variables can still override connection fields, but the
+example does not duplicate the YAML settings.
 MQTT explicitly selects TLS; omitting `client_id` generates an identity.
 QuestDB uses QWP (`ws::` or `wss::`) for ingestion and SQL and needs a QWP-capable
 server. Existing HTTP/ILP settings are unsupported. Synchronization is confirmed

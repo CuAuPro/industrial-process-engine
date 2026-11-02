@@ -610,8 +610,11 @@ storage:
     timeout: 30
 ```
 
-Environment overrides use connector field names (`OPCUA_TIMEOUT`,
-`OPCUA_RECONNECT_INTERVAL`, `OPCUA_CERTIFICATE`, `QUESTDB_CONF`, `SQLITE_DATABASE`).
+Keep stable non-secret settings in YAML: hosts, ports, TLS/security, certificate paths,
+generation flags, timeouts, sampling and SQLite paths. The optional `.env` contains
+credentials and runtime/container overrides; it does not repeat YAML. QuestDB credentials
+use `QUESTDB_CONF` because authentication is part of its native connection string.
+Explicit deployment overrides remain available using industrial-connect field names.
 There are no aliases for the old flat settings or HTTP/ILP QuestDB transport.
 Use a QWP-capable QuestDB server. IPE marks data synced only after acknowledged flush;
 query visibility can lag acknowledgement. Failed packets retain their deduplication keys.

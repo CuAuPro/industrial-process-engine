@@ -69,38 +69,23 @@ enabled, `process_data_time_table` when process time is enabled, and
 
 ### Environment variables
 
-Common deployment overrides are listed below. All industrial-connect connection fields
-are also available using their uppercase environment names. They are optional and override the
-corresponding YAML value:
+YAML is the source of stable, non-secret settings: addresses, ports, TLS/security,
+certificate paths, generation flags, timeouts, sampling and SQLite paths. The optional
+`.env` file contains credentials and runtime/container settings only. A `.env` file is
+not required when credentials are absent.
 
-| Variable | YAML field |
+| Credential variable | Connection setting |
 |---|---|
-| `MQTT_ENABLED` | `mqtt.enabled` |
-| `MQTT_HOST` | `mqtt.connection.host` |
-| `MQTT_TLS` | `mqtt.connection.tls` |
-| `MQTT_PORT` | `mqtt.connection.port` |
-| `MQTT_CLIENT_ID` | `mqtt.connection.client_id` |
-| `MQTT_USERNAME` | `mqtt.connection.username` |
-| `MQTT_PASSWORD` | `mqtt.connection.password` |
-| `OPCUA_ENABLED` | `opcua.enabled` |
-| `OPCUA_ENDPOINT` | `opcua.connection.endpoint` |
-| `OPCUA_APPLICATION_URI` | `opcua.connection.application_uri` |
-| `OPCUA_TIMEOUT` | `opcua.connection.timeout` |
-| `OPCUA_RECONNECT_INTERVAL` | `opcua.connection.reconnect_interval` |
-| `OPCUA_PUBLISHING_INTERVAL_MS` | `opcua.publishing_interval_ms` |
-| `OPCUA_SAMPLING_INTERVAL_MS` | `opcua.sampling_interval_ms` |
-| `OPCUA_USERNAME` | `opcua.connection.username` |
-| `OPCUA_PASSWORD` | `opcua.connection.password` |
-| `OPCUA_SECURITY_POLICY` | `opcua.connection.security_policy` |
-| `OPCUA_SECURITY_MODE` | `opcua.connection.security_mode` |
-| `OPCUA_CERTIFICATE` | `opcua.connection.certificate` |
-| `OPCUA_PRIVATE_KEY` | `opcua.connection.private_key` |
-| `OPCUA_PRIVATE_KEY_PASSWORD` | `opcua.connection.private_key_password` |
-| `OPCUA_SERVER_CERTIFICATE` | `opcua.connection.server_certificate` |
-| `SQLITE_DATABASE` | `storage.sqlite.database` |
-| `SQLITE_TIMEOUT` | `storage.sqlite.timeout` |
-| `QUESTDB_ENABLED` | `questdb.enabled` |
-| `QUESTDB_CONF` | `questdb.connection.conf` (address and optional credentials) |
+| `MQTT_USERNAME`, `MQTT_PASSWORD` | MQTT authentication |
+| `MQTT_KEY_PASSWORD` | Password for a configured encrypted TLS key |
+| `OPCUA_USERNAME`, `OPCUA_PASSWORD` | OPC UA authentication |
+| `OPCUA_PRIVATE_KEY_PASSWORD` | Password for an externally managed encrypted key; disable automatic generation in YAML |
+| `QUESTDB_CONF` | Native QWP string including credentials; use only when authentication is required |
+
+`LOG_LEVEL`, `API_HOST` (where supported), `APP_IMAGE` and the build shell's `PLATFORM`
+are deployment controls. All industrial-connect connection fields can still be explicitly
+overridden by their environment names for a deployment, but the `.env.example` does not
+repeat the YAML catalog. An old override takes precedence until removed.
 
 Boolean values accept `1/0`, `true/false`, `yes/no`, or `on/off` (case-insensitive).
 `load_env()` reads `.env` beside the running entry-point script by default and preserves

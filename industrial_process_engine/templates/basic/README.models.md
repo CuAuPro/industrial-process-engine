@@ -76,9 +76,13 @@ For local development, keep `industrial-connect/` beside `ot-l2/` and install
 `requirements-dev.txt` to use both libraries in editable mode.
 
 Connection settings live under `mqtt.connection`, `opcua.connection`,
-`questdb.connection`, and `storage.sqlite`. Environment variables override YAML
-using industrial-connect field names, for example `OPCUA_TIMEOUT`,
-`OPCUA_CERTIFICATE`, `QUESTDB_CONF` and `SQLITE_DATABASE`.
+`questdb.connection`, and `storage.sqlite`. YAML owns stable, non-secret settings:
+hosts, ports, TLS/security, certificate paths, generation flags, timeouts and sampling.
+`.env` is optional and holds credentials plus runtime/container overrides. Usernames may
+accompany passwords there. QuestDB authentication uses `QUESTDB_CONF` because the native
+client keeps its credentials in the connection string; otherwise leave that string in YAML.
+Explicit deployment environment variables can still override connection fields, but the
+example does not duplicate the YAML settings.
 MQTT explicitly selects TLS; omitting `client_id` generates an identity.
 QuestDB uses QWP (`ws::` or `wss::`) for ingestion and SQL and needs a QWP-capable
 server. Existing HTTP/ILP settings are unsupported. Synchronization is confirmed
