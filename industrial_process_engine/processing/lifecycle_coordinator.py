@@ -42,8 +42,8 @@ class LifecycleCoordinator:
         self._now = clock
         self.signals = signals
         self.tracking = tracking
-        if config.lifecycle.source == "python" and not callable(lifecycle_policy):
-            raise ValueError("lifecycle.source: python requires a lifecycle_policy function")
+        if lifecycle_policy is not None and not callable(lifecycle_policy):
+            raise ValueError("lifecycle_policy must be callable")
         self.lifecycle_policy = lifecycle_policy
         self.model_controller = create_model_controller(config.process)
         self.active_run_id: str | None = None
@@ -62,9 +62,9 @@ class LifecycleCoordinator:
         self.opcua_client = opcua_client
         self.hooks = hooks or ProcessHooks()
         self.hook_services = HookServices(opcua=opcua_client)
-        self.rules = LifecycleRuleEvaluator(config.lifecycle.rules if config.lifecycle.source != "python" else [])
+        self.rules = LifecycleRuleEvaluator(config.lifecycle.rules if lifecycle_policy is None else [])
         self.restart_requested = False
-        self.awaiting_reconciliation = False
+        self.awaiting_live_confirmation = False
         self.pending_product_id: str | None = None
         self.pending_product_timestamp_ms: int | None = None
         self.provisional_run_id: str | None = None
@@ -88,7 +88,7 @@ class LifecycleCoordinator:
                     self._now(), changed_fields=changed,
                     changed_signals=set(self.signals.signal_state), force=True,
                 )
-                self.awaiting_reconciliation = True
+                self.awaiting_live_confirmation = True
                 self.store.log_event(
                     self._now(), self.config.process_id, "RECOVERY", "Restored active product checkpoint",
                     self.current_product.product_id, self.current_product.run_id,
@@ -111,10 +111,10 @@ class LifecycleCoordinator:
         self.store.log_event(self._now(), self.config.process_id, "SERVICE_START", "Service processing started")
 
     def _event(self, event: ProcessEvent, snapshot: SignalBatch | None = None) -> None:
-        before = (self.current_product, self.active_run_id, self.awaiting_reconciliation,
+        before = (self.current_product, self.active_run_id, self.awaiting_live_confirmation,
                   self.last_lifecycle_timestamp_ms)
         self._apply_event(event, snapshot)
-        after = (self.current_product, self.active_run_id, self.awaiting_reconciliation,
+        after = (self.current_product, self.active_run_id, self.awaiting_live_confirmation,
                  self.last_lifecycle_timestamp_ms)
         if event.source != "startup" and before != after:
             self.lifecycle_revision += 1
@@ -128,9 +128,9 @@ class LifecycleCoordinator:
             return
         if self._run_event(event):
             return
-        if event.source == "explicit" and self.config.lifecycle.source == "derived":
+        if self.lifecycle_policy is None and event.source == "explicit" and self.config.lifecycle.source == "derived":
             return
-        if event.source == "derived" and self.config.lifecycle.source == "explicit":
+        if self.lifecycle_policy is None and event.source == "derived" and self.config.lifecycle.source == "explicit":
             return
         if (
             self.tracking.transport is not None and self.tracking.transport.last_ts is not None
@@ -144,9 +144,9 @@ class LifecycleCoordinator:
         self.signals._advance_consumption(event.timestamp_ms, str(event.event_type))
         self.tracking._advance_spatial_drains(event.timestamp_ms)
         self.tracking._advance_spatial_to(event.timestamp_ms)
-        if self.config.aggregation.mode == "time" and not self.awaiting_reconciliation:
+        if self.config.aggregation.mode == "time" and not self.awaiting_live_confirmation:
             self.signals._advance_time(event.timestamp_ms)
-        if self.awaiting_reconciliation and self.current_product:
+        if self.awaiting_live_confirmation and self.current_product:
             if event.event_type == EventType.PROCESS_END:
                 product_id = self.current_product.product_id
                 run_id = self.current_product.run_id
@@ -162,14 +162,14 @@ class LifecycleCoordinator:
                 self.tracking.discard_run(run_id)
                 self.spatial_contexts.pop(run_id, None)
                 self._clear_product()
-                self.awaiting_reconciliation = False
+                self.awaiting_live_confirmation = False
                 self.checkpointing.checkpoint(event.timestamp_ms)
                 return
             if event.event_type == EventType.PROCESS_START:
                 live_product_id = event.product_id or self._product_id()
                 active_ids = {product.product_id for product in self.current_products}
                 if live_product_id in active_ids:
-                    self.awaiting_reconciliation = False
+                    self.awaiting_live_confirmation = False
                     self.tracking._reconcile(event.timestamp_ms)
                     self.store.log_event(
                         event.timestamp_ms, self.config.process_id, "RECOVERY",
@@ -203,7 +203,7 @@ class LifecycleCoordinator:
                             self.product_fields.assign(
                                 product, preparation.context, event.timestamp_ms,
                             )
-                        self.awaiting_reconciliation = False
+                        self.awaiting_live_confirmation = False
                         self.tracking._reconcile(event.timestamp_ms)
                         self.store.log_event(
                             event.timestamp_ms, self.config.process_id, "RECOVERY",
@@ -215,10 +215,10 @@ class LifecycleCoordinator:
                             self.current_product.run_id, sorted(active_ids),
                         )
                         return
-                    self.awaiting_reconciliation = False
+                    self.awaiting_live_confirmation = False
                     self._start_product(event, snapshot, preparation)
                     return
-                self.awaiting_reconciliation = False
+                self.awaiting_live_confirmation = False
                 if self.config.aggregation.mode == "time":
                     self.signals._advance_time(event.timestamp_ms, {})
         if event.event_type == EventType.PROCESS_START:
@@ -960,7 +960,7 @@ class LifecycleCoordinator:
         self.provisional_run_id = None
         self.provisional_product_id = None
         self.late_binding_timeout_reported = False
-        self.awaiting_reconciliation = False
+        self.awaiting_live_confirmation = False
         self.pending_product_id = None
         self.pending_product_timestamp_ms = None
         self.store.log_event(
@@ -1115,8 +1115,8 @@ class LifecycleCoordinator:
     def reset(self) -> None:
         self.spatial_contexts.clear()
         self.model_controller = create_model_controller(self.config.process)
-        self.rules = LifecycleRuleEvaluator(self.config.lifecycle.rules if self.config.lifecycle.source != "python" else [])
-        self.awaiting_reconciliation = False
+        self.rules = LifecycleRuleEvaluator(self.config.lifecycle.rules if self.lifecycle_policy is None else [])
+        self.awaiting_live_confirmation = False
         self.pending_product_id = None
         self.pending_product_timestamp_ms = None
         self.provisional_run_id = None
@@ -1232,7 +1232,7 @@ class LifecycleCoordinator:
                              self.signals.derived_signals.stale_overrides, self.config.process.clock_skew_tolerance_ms),
             snapshot_signals(previous, timestamp_ms, self.config.process.stale_after_ms,
                              self.signals.derived_signals.stale_overrides, self.config.process.clock_skew_tolerance_ms),
-            frozenset(changed), process, self.awaiting_reconciliation,
+            frozenset(changed), process, self.awaiting_live_confirmation,
         )
         assert self.lifecycle_policy is not None
         events = self.lifecycle_policy(context)

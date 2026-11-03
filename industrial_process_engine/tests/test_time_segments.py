@@ -34,9 +34,9 @@ def test_time_passes_survive_identity_clear_return_and_checkpoint(config_factory
     processor.checkpoint(5000)
     restored = ProcessProcessor(config, store)
     restored.start()
-    assert restored.awaiting_reconciliation
+    assert restored.awaiting_live_confirmation
     restored.handle(batch(6000, pass_number=3, product_id="PLATE", temperature=140))
-    assert not restored.awaiting_reconciliation
+    assert not restored.awaiting_live_confirmation
     assert restored.current_product.run_id == run_id
     restored.handle(ProcessEvent(EventType.PROCESS_END, 7000, "PLATE"))
     product = store.get_latest_product("TEST_LINE", "PLATE")

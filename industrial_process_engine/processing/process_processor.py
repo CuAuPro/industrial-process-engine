@@ -142,8 +142,8 @@ class ProcessProcessor:
         return self.lifecycle.restart_requested
 
     @property
-    def awaiting_reconciliation(self):
-        return self.lifecycle.awaiting_reconciliation
+    def awaiting_live_confirmation(self):
+        return self.lifecycle.awaiting_live_confirmation
 
     @property
     def pending_product_id(self):
@@ -245,7 +245,7 @@ class ProcessProcessor:
         self.tracking._advance_spatial_drains(batch.timestamp_ms, accepted)
         reset_update: SignalUpdate | None = None
         reset_candidate = self.tracking._direct_reset_update(accepted, prior_values)
-        if reset_candidate is not None and not self.lifecycle.awaiting_reconciliation:
+        if reset_candidate is not None and not self.lifecycle.awaiting_live_confirmation:
             reset_update, initial_baseline = reset_candidate
         if self.tracking.spatial_enabled:
             assert self.tracking.transport is not None
@@ -258,15 +258,15 @@ class ProcessProcessor:
             )
             if movement:
                 self.tracking._apply_spatial_movement(movement)
-            if reset_candidate is not None and not self.lifecycle.awaiting_reconciliation:
+            if reset_candidate is not None and not self.lifecycle.awaiting_live_confirmation:
                 if self.tracking._uses_segment_reset():
                     self.tracking._register_segment_reset(reset_update, initial_baseline)
                 else:
                     self.tracking._register_position_reset(reset_update.timestamp_ms, initial_baseline)
-        elif self.config.aggregation.mode == "time" and not self.lifecycle.awaiting_reconciliation:
+        elif self.config.aggregation.mode == "time" and not self.lifecycle.awaiting_live_confirmation:
             self.signals._advance_time(batch.timestamp_ms)
         elif self.tracking.position is not None:
-            if reset_candidate is not None and not self.lifecycle.awaiting_reconciliation:
+            if reset_candidate is not None and not self.lifecycle.awaiting_live_confirmation:
                 if self.tracking._uses_segment_reset():
                     self.tracking._register_segment_reset(reset_update, initial_baseline)
                 else:
@@ -274,7 +274,7 @@ class ProcessProcessor:
             for update in accepted:
                 if not update.quality:
                     self.tracking.position.invalidate(update.name)
-                if update.quality and not self.lifecycle.awaiting_reconciliation:
+                if update.quality and not self.lifecycle.awaiting_live_confirmation:
                     if reset_update is update and self.lifecycle._is_current_provisional():
                         self.tracking.position.start_segment(update.timestamp_ms, float(update.value))
                         continue
@@ -324,14 +324,14 @@ class ProcessProcessor:
             )
 
         mapped_events: list[ProcessEvent] = []
-        for update in accepted if self.config.lifecycle.source != "python" else ():
+        for update in accepted if self.lifecycle.lifecycle_policy is None else ():
             mapping = self.config.mapping_by_name.get(update.name)
             if not mapping or not update.quality or not (mapping.true_event or mapping.false_event):
                 continue
             prior = prior_values[update.name]
             level = bool(update.value)
             changed = prior is None or not prior.quality or bool(prior.value) != level
-            if changed or self.lifecycle.awaiting_reconciliation:
+            if changed or self.lifecycle.awaiting_live_confirmation:
                 event_type = mapping.true_event if level else mapping.false_event
                 if event_type:
                     mapped_events.append(ProcessEvent(event_type, update.timestamp_ms, source="explicit"))
@@ -344,7 +344,7 @@ class ProcessProcessor:
             None,
         )
         product_id = self.config.lifecycle.product_id
-        if product_update is not None and product_id is not None and self.config.lifecycle.source != "python":
+        if product_update is not None and product_id is not None and self.lifecycle.lifecycle_policy is None:
             previous_id = self.lifecycle._normalized_product_id(prior_values[product_update.name])
             current_id = self.lifecycle._normalized_product_id(self.signals.signal_state[product_update.name])
             changed = current_id and current_id != previous_id and (
@@ -378,7 +378,7 @@ class ProcessProcessor:
                     self.lifecycle._start_pending_after_reset()
                 self.checkpointing.checkpoint(product_update.timestamp_ms)
             elif (
-                self.lifecycle.awaiting_reconciliation and self.lifecycle.current_product and current_id
+                self.lifecycle.awaiting_live_confirmation and self.lifecycle.current_product and current_id
                 and current_id == self.lifecycle.current_product.product_id
             ):
                 self.lifecycle._event(ProcessEvent(
@@ -402,7 +402,7 @@ class ProcessProcessor:
                 self.checkpointing.checkpoint(product_update.timestamp_ms)
             else:
                 reconcile_start = (
-                    current_id and self.lifecycle.awaiting_reconciliation
+                    current_id and self.lifecycle.awaiting_live_confirmation
                     and product_id.on_change == EventType.PROCESS_START
                 )
                 if (changed or reconcile_start) and product_id.on_change is not None:
@@ -421,7 +421,7 @@ class ProcessProcessor:
         # start edge in the same atomic input batch.
         for event in mapped_events:
             self.lifecycle._event(event)
-        if self.config.lifecycle.source in {"derived", "both"}:
+        if self.lifecycle.lifecycle_policy is None and self.config.lifecycle.source in {"derived", "both"}:
             rule_run_id = self.lifecycle.current_product.run_id if self.lifecycle.current_product else None
             live_product_id = self.lifecycle._product_id()
             for event in self.lifecycle.rules.update(self.signals.signal_state, batch.timestamp_ms,
@@ -434,9 +434,9 @@ class ProcessProcessor:
                         and self.lifecycle.current_product and self.lifecycle.current_product.run_id != rule_run_id):
                     continue
                 self.lifecycle._event(event)
-        if self.config.lifecycle.source == "python":
+        if self.lifecycle.lifecycle_policy is not None:
             self.lifecycle._python_lifecycle(batch.timestamp_ms, previous_signal_state, changed_signals)
-        if self.tracking._uses_segment_reset() and not self.lifecycle.awaiting_reconciliation:
+        if self.tracking._uses_segment_reset() and not self.lifecycle.awaiting_live_confirmation:
             segment_update = next(
                 (
                     update for update in accepted

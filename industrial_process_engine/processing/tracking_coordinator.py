@@ -183,7 +183,7 @@ class TrackingCoordinator:
             or self.config.position is None
             or self.config.position.source != "direct"
             or self.lifecycle.current_product is None
-            or self.lifecycle.awaiting_reconciliation
+            or self.lifecycle.awaiting_live_confirmation
             or not self.signals.aggregator.segment_active
             or self.segment_rebase_pending
             or self.product_rebase_pending

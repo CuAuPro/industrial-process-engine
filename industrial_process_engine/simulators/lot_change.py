@@ -27,17 +27,12 @@ def lot_policy(context: LifecycleContext) -> tuple[ProcessEvent, ...]:
     if signal is None or not signal.quality or signal.value is None:
         return ()
     lot = str(signal.value).strip()
-    active = (
-        context.process.products[0].product_id
-        if context.process and context.process.products
-        else None
-    )
-    if lot and lot != "0":
-        if lot != active or context.awaiting_reconciliation:
-            return (ProcessEvent(EventType.PROCESS_START, context.timestamp_ms, lot),)
-    elif active:
-        return (ProcessEvent(EventType.PROCESS_END, context.timestamp_ms, active),)
-    return ()
+    lot = lot if lot and lot != "0" else None
+    active = context.process.products[0].product_id if context.process and context.process.products else None
+    if lot == active and not context.awaiting_live_confirmation:
+        return ()
+    event = EventType.PROCESS_START if lot else EventType.PROCESS_END
+    return (ProcessEvent(event, context.timestamp_ms, lot),)
 
 
 def python_config() -> AppConfig:
@@ -63,7 +58,7 @@ def python_config() -> AppConfig:
                     "type": "string",
                 }
             ],
-            "lifecycle": {"source": "python", "product_id": {"signal": "lot"}},
+            "lifecycle": {"product_id": {"signal": "lot"}},
             "streams": {"product_data": {"enabled": False}},
         }
     )

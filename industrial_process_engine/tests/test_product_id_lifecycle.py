@@ -90,11 +90,11 @@ def test_same_retained_product_id_reconciles_recovered_product(config_factory):
 
     recovered = ProcessProcessor(config, store)
     recovered.start()
-    assert recovered.awaiting_reconciliation is True
+    assert recovered.awaiting_live_confirmation is True
 
     recovered.handle(SignalUpdate("product_id", "ACTIVE", True, 3, "pid", "events"))
 
-    assert recovered.awaiting_reconciliation is False
+    assert recovered.awaiting_live_confirmation is False
     assert recovered.current_product and recovered.current_product.product_id == "ACTIVE"
 
 
@@ -300,13 +300,13 @@ def test_active_provisional_binding_survives_restart(config_factory):
 
     recovered = ProcessProcessor(config, store)
     recovered.start()
-    assert recovered.awaiting_reconciliation is True
+    assert recovered.awaiting_live_confirmation is True
     assert recovered.current_product is not None
     assert recovered.current_product.product_id.startswith("UNASSIGNED-")
 
     recovered.handle(SignalUpdate("product_id", "NEW", True, 6, "pid", "events"))
 
-    assert recovered.awaiting_reconciliation is False
+    assert recovered.awaiting_live_confirmation is False
     assert recovered.current_product and recovered.current_product.product_id == "NEW"
     assert recovered.current_product.run_id == run_id
     assert {row["product_id"] for row in store.windows_for_run("TEST_LINE", run_id)} == {"NEW"}

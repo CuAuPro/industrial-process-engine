@@ -79,7 +79,7 @@ class LifecycleContext:
     previous_signals: Mapping[str, SignalSnapshot]
     changed_signals: frozenset[str]
     process: ProcessView | None
-    awaiting_reconciliation: bool
+    awaiting_live_confirmation: bool
 
 
 LifecyclePolicy = Callable[[LifecycleContext], tuple[ProcessEvent, ...]]

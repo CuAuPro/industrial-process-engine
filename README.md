@@ -177,8 +177,9 @@ Process and product events are deliberately separate:
 
 - `explicit`: MQTT product topics, product-ID transitions and mapping edges;
 - `derived`: expressions in `lifecycle.rules`;
-- `both`: accept both mechanisms;
-- `python`: a registered synchronous `lifecycle_policy` replaces all configured automatic mechanisms.
+- `both`: accept both mechanisms.
+
+A registered synchronous `lifecycle_policy` replaces these configured automatic mechanisms; no YAML source setting selects Python.
 
 REST lifecycle endpoints are direct operator/application commands and remain available.
 

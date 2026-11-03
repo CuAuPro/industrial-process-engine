@@ -56,8 +56,8 @@ class ProcessEngine:
         consumption_metrics: Mapping[str, ConsumptionMetric] | None = None,
         lifecycle_policy: LifecyclePolicy | None = None,
     ) -> None:
-        if config.lifecycle.source == "python" and not callable(lifecycle_policy):
-            raise ValueError("lifecycle.source: python requires a lifecycle_policy function")
+        if lifecycle_policy is not None and not callable(lifecycle_policy):
+            raise ValueError("lifecycle_policy must be callable")
         self.config = config
         self.hooks = hooks or ProcessHooks()
         self._service_started_ts = time.time_ns() // 1_000_000
@@ -154,8 +154,8 @@ class ProcessEngine:
 
     @property
     def inputs_ready(self) -> bool:
-        mqtt_ready = not self.config.mqtt.enabled or not self.config.mqtt.required_for_readiness or self.mqtt_connected
-        opcua_ready = not self.config.opcua.enabled or not self.config.opcua.required_for_readiness or self.opcua_connected
+        mqtt_ready = not self.config.mqtt.enabled or self.mqtt_connected
+        opcua_ready = not self.config.opcua.enabled or self.opcua_connected
         return mqtt_ready and opcua_ready
 
     @property
@@ -166,7 +166,6 @@ class ProcessEngine:
         return {
             "mqtt": {
                 "enabled": self.config.mqtt.enabled,
-                "required_for_readiness": self.config.mqtt.required_for_readiness,
                 "status": (
                     self.mqtt.connection_status if self.mqtt else "DISABLED"
                 ),
@@ -175,7 +174,6 @@ class ProcessEngine:
             },
             "opcua": {
                 "enabled": self.config.opcua.enabled,
-                "required_for_readiness": self.config.opcua.required_for_readiness,
                 "status": (
                     self.opcua.connection_status if self.opcua else "DISABLED"
                 ),

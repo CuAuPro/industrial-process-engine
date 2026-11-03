@@ -6,7 +6,8 @@ from industrial_process_engine.domain import SignalBatch, SignalUpdate
 
 def runtime(config_factory, policy):
     raw = config_factory().model_dump()
-    raw["lifecycle"]["source"] = "python"
+    raw["lifecycle"]["source"] = "both"
+    raw["lifecycle"]["rules"] = [{"when": "product_active == True", "event": "PROCESS_START"}]
     raw["lifecycle"]["product_id"].update(
         on_change="PROCESS_START", on_clear="PROCESS_END"
     )
@@ -99,13 +100,13 @@ def test_old_run_completion_cannot_close_replacement_in_same_result(config_facto
     assert engine.processor.current_product.run_id != first
 
 
-def test_python_mode_requires_function(config_factory):
+def test_policy_must_be_callable(config_factory):
     raw = config_factory().model_dump()
-    raw["lifecycle"]["source"] = "python"
-    with pytest.raises(ValueError, match="requires a lifecycle_policy"):
+    raw["lifecycle"]["source"] = "explicit"
+    with pytest.raises(ValueError, match="lifecycle_policy must be callable"):
         ProcessEngine(
             type(config_factory()).model_validate(raw),
-            sqlite_path=config_factory.sqlite_path,
+            sqlite_path=config_factory.sqlite_path, lifecycle_policy=object(),
         )
 
 
@@ -125,7 +126,7 @@ def test_python_explicit_runs_accept_api_and_mqtt_product_events(config_factory,
     raw['tracking'] = None
     raw['streams']['product_data'] = {'enabled': False}
     raw['mqtt']['payload_format'] = 'flat'
-    raw['lifecycle'] = {'source': 'python', 'product_topics': {
+    raw['lifecycle'] = {'source': 'explicit', 'product_topics': {
         'enter_topic': 'product/enter', 'exit_topic': 'product/exit',
     }}
     engine = ProcessEngine(type(config_factory()).model_validate(raw), sqlite_path=config_factory.sqlite_path,
@@ -149,7 +150,7 @@ def test_policy_exception_uses_engine_processing_error_path(config_factory):
         def after_processing_error(self, error, process):
             failed.set()
     raw = config_factory().model_dump()
-    raw['lifecycle']['source'] = 'python'
+    raw['lifecycle']['source'] = 'explicit'
     def policy(context):
         raise RuntimeError('invalid application policy')
     engine = ProcessEngine(type(config_factory()).model_validate(raw), sqlite_path=config_factory.sqlite_path,

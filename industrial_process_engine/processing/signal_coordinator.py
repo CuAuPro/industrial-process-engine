@@ -109,7 +109,7 @@ class SignalAggregationCoordinator:
         return variables
 
     def next_time_boundary_ms(self) -> int | None:
-        if self.lifecycle.service_state != ServiceState.RUNNING or self.lifecycle.awaiting_reconciliation:
+        if self.lifecycle.service_state != ServiceState.RUNNING or self.lifecycle.awaiting_live_confirmation:
             return None
         boundaries = [
             value for value in (
@@ -182,7 +182,7 @@ class SignalAggregationCoordinator:
                 )
 
     def _advance_time(self, timestamp_ms: int, signals: dict[str, SignalValue] | None = None) -> None:
-        if not self.lifecycle.current_product or self.lifecycle.awaiting_reconciliation:
+        if not self.lifecycle.current_product or self.lifecycle.awaiting_live_confirmation:
             return
         records = []
         if self.config.aggregation.mode == "time":

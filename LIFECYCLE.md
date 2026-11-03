@@ -8,9 +8,9 @@ tracking, aggregation and checkpoint recovery.
 | Composition | Configuration | Application registration |
 |---|---|---|
 | YAML | `lifecycle.source: explicit`, `derived` or `both`; mappings, `product_id.on_change`/`on_clear`, short `rules` | `ProcessEngine(load_config("config/settings.yaml"))` |
-| Python | `lifecycle.source: python`; retain mappings and product-ID binding | `ProcessEngine(config, lifecycle_policy=policy)` |
+| Python | Retain mappings and product-ID binding; no Python selector in YAML | `ProcessEngine(config, lifecycle_policy=policy)` |
 
-Python mode requires a callable and suppresses YAML rules, automatic product-ID
+Supplying `lifecycle_policy` selects application rules and suppresses YAML rules, automatic product-ID
 change/clear events and boolean mapping edges. Direct REST/API events and MQTT
 product topics remain available and use the same membership/run validation.
 YAML never loads a Python module or evaluates a Python expression.
@@ -19,7 +19,7 @@ YAML never loads a Python module or evaluates a Python expression.
 from industrial_process_engine import LifecycleContext, ProcessEvent, ProcessEngine, load_config
 from industrial_process_engine.simulators.lot_change import lot_policy
 
-config = load_config("config/settings.yaml")  # Set lifecycle.source: python.
+config = load_config("config/settings.yaml")  # Ordinary YAML mappings and bindings.
 engine = ProcessEngine(config, lifecycle_policy=lot_policy)
 ```
 
@@ -44,7 +44,8 @@ def policy(context: LifecycleContext) -> tuple[ProcessEvent, ...]:
 ```
 
 `LifecycleContext` supplies `timestamp_ms`, `signals`, `previous_signals`,
-`changed_signals`, `process` and `awaiting_reconciliation`. `process` is absent
+`changed_signals`, `process` and `awaiting_live_confirmation`. The last flag means
+a saved product is waiting for a fresh live identity after restart. `process` is absent
 when idle; otherwise it contains run ID/start and products with their captured
 context. Signal and product-field snapshots have `value`, `quality` and
 `timestamp_ms`. Containers and snapshot records are immutable and detached.
@@ -68,30 +69,15 @@ single processing worker while the read itself executes.
 
 ## Readiness and startup
 
-Set `required_for_readiness` on the IPE `mqtt`/`opcua` section, **outside** the
-connector's `connection` block. It defaults to `true`:
-
-```yaml
-mqtt:
-  enabled: true
-  required_for_readiness: true
-  payload_format: value_array
-  connection: {host: localhost, tls: false}
-opcua:
-  enabled: true
-  required_for_readiness: false
-  connection: {endpoint: 'opc.tcp://localhost:4840', security_policy: None, security_mode: None}
-```
-
-`/health/ready` requires healthy local SQLite storage, a running or paused healthy
-processor, and connections for every enabled required source. Optional sources
-retain their own connected/status/error fields in diagnostics. Neither readiness
-nor `waiting_for_initial_inputs` permits or blocks queue processing: data, control
-commands and time events continue during connection failures. The latter flag
-means **initial readiness of required sources has not yet been observed**; after
-that first readiness it stays false even if a required source later disconnects.
-Current connections still determine readiness. Missing/invalid input stays a data
-gap; optional status does not turn it into a valid zero or a good measurement.
+Every enabled connector starts at service startup. `/health/ready` requires
+healthy local SQLite storage, a running or paused healthy processor, and connected
+**enabled** sources. Each source retains its own connected/status/error fields.
+Neither readiness nor `waiting_for_initial_inputs` blocks queue processing: data,
+control commands and time events continue during connection failures. The flag
+means initial connection of all enabled sources has not yet been observed; after
+that first readiness it stays false even if a source later disconnects. Current
+connections still determine readiness. Missing/invalid input stays a data gap;
+connection status cannot turn it into a valid zero or a good measurement.
 
 `ProcessHooks.startup_sources` is a `frozenset[str]`, empty by default; supported
 names are `mqtt` and `opcua`. A hook declaring `frozenset({"opcua"})` waits only

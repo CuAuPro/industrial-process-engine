@@ -199,23 +199,22 @@ def test_delayed_startup_does_not_reopen_or_end_confirmed_product(config_factory
     assert engine.processor.current_product is None
 
 
-@pytest.mark.parametrize('required', [True, False])
-def test_required_source_affects_readiness_but_not_source_status(config_factory, required):
+@pytest.mark.parametrize('connected', [True, False])
+def test_every_enabled_source_affects_readiness_but_not_processing(config_factory, connected):
     from types import SimpleNamespace
     from fastapi.testclient import TestClient
     from industrial_process_engine import create_app
-    config = config_factory(opcua={'enabled': True, 'required_for_readiness': required})
+    config = config_factory(opcua={'enabled': True})
     engine = ProcessEngine(config, sqlite_path=config_factory.sqlite_path)
     engine.store.initialize()
     engine.processor.start()
-    engine.opcua = SimpleNamespace(connected=False, connection_status='DISCONNECTED', last_error='offline')
-    # Readiness uses current required connections; initial-input state does not gate the worker.
+    engine.opcua = SimpleNamespace(connected=connected, connection_status='CONNECTED' if connected else 'DISCONNECTED', last_error=None if connected else 'offline')
+    # Readiness uses current enabled connections; initial-input state does not gate the worker.
     if engine.inputs_ready:
         engine._inputs_initialized.set()
     response = TestClient(create_app(engine)).get('/health/ready')
-    assert response.status_code == (503 if required else 200)
-    assert engine.datasource_status()['opcua']['connected'] is False
-    assert engine.datasource_status()['opcua']['required_for_readiness'] is required
+    assert response.status_code == (200 if connected else 503)
+    assert engine.datasource_status()['opcua']['connected'] is connected
 
 
 def test_rejected_lifecycle_event_does_not_cancel_pending_startup(config_factory):
