@@ -371,10 +371,10 @@ product data, or both streams. Distance tracking/spatial output is not supported
 
 ## Lifecycle sources
 
-`lifecycle.source` is `explicit`, `derived`, or `both` where the model allows it.
-Registering `ProcessEngine(..., lifecycle_policy=policy)` replaces
+`lifecycle.source` is `script`, `explicit`, `derived`, or `both` where the model allows it.
+Script mode requires `ProcessEngine(..., lifecycle_policy=policy)` and replaces
 configured automatic lifecycle mechanisms. See [the script interface and model limits](LIFECYCLE.md).
-Transformation and `cycle` with `close_run: process_end` require `explicit` or `both`
+Transformation and `cycle` with `close_run: process_end` require `script`, `explicit` or `both`
 because their run boundary must be observable.
 
 There are two different event scopes:

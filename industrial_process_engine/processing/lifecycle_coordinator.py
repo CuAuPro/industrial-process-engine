@@ -44,6 +44,10 @@ class LifecycleCoordinator:
         self.tracking = tracking
         if lifecycle_policy is not None and not callable(lifecycle_policy):
             raise ValueError("lifecycle_policy must be callable")
+        if config.lifecycle.source == "script" and lifecycle_policy is None:
+            raise ValueError("lifecycle.source: script requires a lifecycle_policy function")
+        if config.lifecycle.source != "script" and lifecycle_policy is not None:
+            raise ValueError("lifecycle_policy requires lifecycle.source: script")
         self.lifecycle_policy = lifecycle_policy
         self.model_controller = create_model_controller(config.process)
         self.active_run_id: str | None = None

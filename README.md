@@ -177,9 +177,10 @@ Process and product events are deliberately separate:
 
 - `explicit`: MQTT product topics, product-ID transitions and mapping edges;
 - `derived`: expressions in `lifecycle.rules`;
-- `both`: accept both mechanisms.
+- `both`: accept both mechanisms;
+- `script`: use the registered application lifecycle function.
 
-A registered synchronous `lifecycle_policy` replaces these configured automatic mechanisms; the function registration selects the script.
+A registered synchronous `lifecycle_policy` replaces these configured automatic mechanisms; select it with `lifecycle.source: script`.
 
 REST lifecycle endpoints are direct operator/application commands and remain available.
 

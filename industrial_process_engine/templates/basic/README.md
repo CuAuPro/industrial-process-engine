@@ -160,7 +160,7 @@ To update an already installed published engine, run
 `python -m pip install --upgrade -r requirements.txt`. The application dependency
 stays unpinned; use editable `requirements-dev.txt` for source development.
 
-For application rules with ordering or several conditions, register a synchronous `ProcessEngine(..., lifecycle_policy=policy)` in both
+For application rules with ordering or several conditions, set `lifecycle.source: script` and register a synchronous `ProcessEngine(..., lifecycle_policy=policy)` in both
 `main.py` and the offline demo. Simple mappings, changes and short rules may stay
 in YAML. Run `python -m industrial_process_engine.simulators.lot_change` to compare
 both compositions without brokers. The engine repository documents model limits

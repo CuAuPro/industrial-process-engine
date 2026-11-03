@@ -8,9 +8,10 @@ tracking, aggregation and checkpoint recovery.
 | Composition | Configuration | Application registration |
 |---|---|---|
 | YAML | `lifecycle.source: explicit`, `derived` or `both`; mappings, `product_id.on_change`/`on_clear`, short `rules` | `ProcessEngine(load_config("config/settings.yaml"))` |
-| Script | Retain mappings and product-ID binding; selected by function registration | `ProcessEngine(config, lifecycle_policy=policy)` |
+| Script | `lifecycle.source: script`; retain mappings and product-ID binding | `ProcessEngine(config, lifecycle_policy=policy)` |
 
-Supplying `lifecycle_policy` selects application rules and suppresses YAML rules, automatic product-ID
+`lifecycle.source: script` requires a registered `lifecycle_policy` function.
+It suppresses YAML rules, automatic product-ID
 change/clear events and boolean mapping edges. Direct REST/API events and MQTT
 product topics remain available and use the same membership/run validation.
 YAML never loads a Python module or evaluates a Python expression.
@@ -19,7 +20,7 @@ YAML never loads a Python module or evaluates a Python expression.
 from industrial_process_engine import LifecycleContext, ProcessEvent, ProcessEngine, load_config
 from industrial_process_engine.simulators.lot_change import lot_policy
 
-config = load_config("config/settings.yaml")  # Ordinary YAML mappings and bindings.
+config = load_config("config/settings.yaml")  # Set lifecycle.source: script.
 engine = ProcessEngine(config, lifecycle_policy=lot_policy)
 ```
 

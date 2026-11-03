@@ -263,7 +263,7 @@ class MqttProductTopicsConfig(StrictConfigModel):
 
 
 class LifecycleConfig(StrictConfigModel):
-    source: Literal["explicit", "derived", "both"] = "derived"
+    source: Literal["explicit", "derived", "both", "script"] = "derived"
     product_id: ProductIdConfig | None = None
     product_topics: MqttProductTopicsConfig | None = None
     rules: list[RuleConfig] = Field(default_factory=list)
@@ -538,8 +538,8 @@ class AppConfig(StrictConfigModel):
                 raise ValueError("speed tracking signal must be numeric")
             if speed_mapping.unit not in LINEAR_SPEED_UNITS:
                 raise ValueError("speed tracking signal requires a linear-speed unit")
-        if self.lifecycle.product_topics and self.lifecycle.source not in {"explicit", "both"}:
-            raise ValueError("MQTT product topics require lifecycle.source explicit or both")
+        if self.lifecycle.product_topics and self.lifecycle.source not in {"explicit", "both", "script"}:
+            raise ValueError("MQTT product topics require lifecycle.source explicit, both or script")
         if self.lifecycle.product_topics:
             product_topics = set(self.lifecycle.product_topics.topic_events)
             mapped_topics = {mapping.topic for mapping in self.mqtt_mappings}
@@ -561,21 +561,21 @@ class AppConfig(StrictConfigModel):
                 if self.position.source != "direct":
                     raise ValueError("position reset_ratio is only valid for direct position")
                 if self.position.reset_scope == "product":
-                    if self.lifecycle.source not in {"explicit", "both"}:
+                    if self.lifecycle.source not in {"explicit", "both", "script"}:
                         raise ValueError("position reset coordination requires explicit lifecycle events")
                     if (
                         self.lifecycle.product_id is None
-                        or self.lifecycle.product_id.on_change != EventType.PROCESS_END
+                        or (self.lifecycle.source != "script" and self.lifecycle.product_id.on_change != EventType.PROCESS_END)
                     ):
                         raise ValueError(
                             "product-scoped position reset requires product_id.on_change PROCESS_END"
                         )
                 else:
-                    if self.lifecycle.source not in {"explicit", "both"}:
+                    if self.lifecycle.source not in {"explicit", "both", "script"}:
                         raise ValueError("segment reset scope requires explicit lifecycle events")
                     if (
                         self.lifecycle.product_id is None
-                        or (self.lifecycle.product_id.on_change != EventType.PROCESS_START
+                        or (self.lifecycle.source != "script" and self.lifecycle.product_id.on_change != EventType.PROCESS_START
                             and not any(rule.event == EventType.PROCESS_START for rule in self.lifecycle.rules))
                     ):
                         raise ValueError(
@@ -620,10 +620,10 @@ class AppConfig(StrictConfigModel):
             raise ValueError("cycle product_data must use the time axis")
         if (
             self.process.model == "cycle" and self.process.close_run == "process_end"
-            and self.lifecycle.source not in {"explicit", "both"}
+            and self.lifecycle.source not in {"explicit", "both", "script"}
         ):
             raise ValueError("cycle close_run=process_end requires explicit lifecycle events")
-        if self.process.model == "transformation" and self.lifecycle.source not in {"explicit", "both"}:
+        if self.process.model == "transformation" and self.lifecycle.source not in {"explicit", "both", "script"}:
             raise ValueError("transformation lifecycle requires explicit events")
         reserved = set(aggregate_names).intersection(PRODUCT_DATA_COLUMNS)
         if reserved:

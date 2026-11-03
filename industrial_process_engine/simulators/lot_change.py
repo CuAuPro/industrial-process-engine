@@ -58,7 +58,7 @@ def script_config() -> AppConfig:
                     "type": "string",
                 }
             ],
-            "lifecycle": {"product_id": {"signal": "lot"}},
+            "lifecycle": {"source": "script", "product_id": {"signal": "lot"}},
             "streams": {"product_data": {"enabled": False}},
         }
     )

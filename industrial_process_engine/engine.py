@@ -58,6 +58,10 @@ class ProcessEngine:
     ) -> None:
         if lifecycle_policy is not None and not callable(lifecycle_policy):
             raise ValueError("lifecycle_policy must be callable")
+        if config.lifecycle.source == "script" and lifecycle_policy is None:
+            raise ValueError("lifecycle.source: script requires a lifecycle_policy function")
+        if config.lifecycle.source != "script" and lifecycle_policy is not None:
+            raise ValueError("lifecycle_policy requires lifecycle.source: script")
         self.config = config
         self.hooks = hooks or ProcessHooks()
         self._service_started_ts = time.time_ns() // 1_000_000

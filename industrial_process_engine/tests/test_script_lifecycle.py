@@ -6,7 +6,7 @@ from industrial_process_engine.domain import SignalBatch, SignalUpdate
 
 def runtime(config_factory, policy):
     raw = config_factory().model_dump()
-    raw["lifecycle"]["source"] = "both"
+    raw["lifecycle"]["source"] = "script"
     raw["lifecycle"]["rules"] = [{"when": "product_active == True", "event": "PROCESS_START"}]
     raw["lifecycle"]["product_id"].update(
         on_change="PROCESS_START", on_clear="PROCESS_END"
@@ -128,7 +128,7 @@ def test_script_explicit_runs_accept_api_and_mqtt_product_events(config_factory,
     raw['tracking'] = None
     raw['streams']['product_data'] = {'enabled': False}
     raw['mqtt']['payload_format'] = 'flat'
-    raw['lifecycle'] = {'source': 'explicit', 'product_topics': {
+    raw['lifecycle'] = {'source': 'script', 'product_topics': {
         'enter_topic': 'product/enter', 'exit_topic': 'product/exit',
     }}
     engine = ProcessEngine(type(config_factory()).model_validate(raw), sqlite_path=config_factory.sqlite_path,
@@ -152,7 +152,7 @@ def test_policy_exception_uses_engine_processing_error_path(config_factory):
         def after_processing_error(self, error, process):
             failed.set()
     raw = config_factory().model_dump()
-    raw['lifecycle']['source'] = 'explicit'
+    raw['lifecycle']['source'] = 'script'
     def policy(context):
         raise RuntimeError('invalid application policy')
     engine = ProcessEngine(type(config_factory()).model_validate(raw), sqlite_path=config_factory.sqlite_path,
@@ -166,3 +166,15 @@ def test_policy_exception_uses_engine_processing_error_path(config_factory):
         assert any(row['event_type'] == 'PROCESSING_ERROR' for row in engine.store.list_events())
     finally:
         engine.graceful_shutdown()
+
+
+@pytest.mark.parametrize("source,policy,message", [
+    ("script", None, "requires a lifecycle_policy function"),
+    ("explicit", lambda context: (), "requires lifecycle.source: script"),
+])
+def test_script_source_and_function_must_be_registered_together(config_factory, source, policy, message):
+    raw = config_factory().model_dump()
+    raw["lifecycle"]["source"] = source
+    with pytest.raises(ValueError, match=message):
+        ProcessEngine(type(config_factory()).model_validate(raw),
+                      sqlite_path=config_factory.sqlite_path, lifecycle_policy=policy)
