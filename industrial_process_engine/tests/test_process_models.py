@@ -153,3 +153,54 @@ def test_process_end_cycle_restores_an_empty_active_run(config_factory, tmp_path
     restored.handle(ProcessEvent(EventType.PRODUCT_ENTER, 1_100, "AFTER-RESTART"))
     restored.handle(ProcessEvent(EventType.PROCESS_END, 1_200))
     assert store.get_process(config.process_id, "R-1000")["state"] == "COMPLETE"
+import pytest
+
+
+@pytest.mark.parametrize('model', ['transformation', 'cycle'])
+def test_duplicate_explicit_start_preserves_active_run_and_checkpoint(config_factory, tmp_path, model):
+    raw = config_factory().model_dump()
+    raw['process'].update(model=model)
+    if model == 'cycle':
+        raw['process'].update(membership='multiple', close_run='process_end')
+    raw['tracking'] = None
+    raw['streams']['product_data'] = {'enabled': False}
+    config = type(config_factory()).model_validate(raw)
+    store = SQLiteStore(str(tmp_path / 'duplicate.db'), {}, {}, {})
+    store.initialize()
+    processor = ProcessProcessor(config, store, run_id_factory=lambda ts: f'R-{ts}')
+    processor.start()
+    processor.handle(ProcessEvent(EventType.PROCESS_START, 1000))
+    processor.handle(ProcessEvent(EventType.PRODUCT_ENTER, 1100, 'P1'))
+    product = processor.current_product
+    checkpoint = store.load_checkpoint(config.process_id)
+    processor.handle(ProcessEvent(EventType.PROCESS_START, 1200))
+    assert processor.model_controller.active_run_id == 'R-1000'
+    assert processor.current_product is product
+    assert store.load_checkpoint(config.process_id) == checkpoint
+    assert store.get_process(config.process_id, 'R-1000')['state'] == 'ACTIVE'
+    assert any(row['event_type'] == 'PROCESS_START_REJECTED' for row in store.list_events(20))
+    processor.handle(ProcessEvent(EventType.PRODUCT_ENTER, 1300, 'P2'))
+    processor.handle(ProcessEvent(EventType.PROCESS_END, 1400))
+    assert store.get_process(config.process_id, 'R-1000')['state'] == 'COMPLETE'
+
+
+@pytest.mark.parametrize('model', ['transformation', 'cycle'])
+def test_failed_start_does_not_publish_active_run(config_factory, tmp_path, monkeypatch, model):
+    raw = config_factory().model_dump()
+    raw['process'].update(model=model)
+    if model == 'cycle':
+        raw['process'].update(membership='multiple', close_run='process_end')
+    raw['tracking'] = None
+    raw['streams']['product_data'] = {'enabled': False}
+    config = type(config_factory()).model_validate(raw)
+    store = SQLiteStore(str(tmp_path / 'failed.db'), {}, {}, {})
+    store.initialize()
+    processor = ProcessProcessor(config, store)
+    processor.start()
+    def fail(*args):
+        raise OSError('disk unavailable')
+    monkeypatch.setattr(store, 'start_run', fail)
+    processor.handle(ProcessEvent(EventType.PROCESS_START, 1000))
+    assert processor.model_controller.active_run_id is None
+    assert processor.current_products == ()
+    assert store.load_checkpoint(config.process_id) is None

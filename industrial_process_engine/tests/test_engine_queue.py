@@ -124,3 +124,26 @@ def test_overdue_timer_does_not_starve_queued_signals(config_factory, monkeypatc
     finally:
         monkeypatch.setattr(engine.processor, "next_time_boundary_ms", lambda: None)
         engine.graceful_shutdown()
+
+
+def test_disconnected_input_does_not_block_signals_or_control(config_factory, monkeypatch):
+    engine = ProcessEngine(config_factory(), sqlite_path=config_factory.sqlite_path)
+    monkeypatch.setattr(ProcessEngine, 'inputs_ready', property(lambda self: False))
+    processed = threading.Event()
+    handle = engine.processor.handle
+    def process(item):
+        handle(item)
+        if isinstance(item, ControlCommand) and item.command == CommandType.PAUSE:
+            processed.set()
+    monkeypatch.setattr(engine.processor, 'handle', process)
+    engine.start()
+    try:
+        timestamp = time.time_ns() // 1_000_000
+        engine.enqueue(SignalUpdate('temperature', 123, True, timestamp, 'test', 'test'))
+        engine.command(CommandType.PAUSE)
+        assert processed.wait(2), 'Unavailable source blocked the input queue'
+        assert engine.processor.signal_state['temperature'].value == 123
+        assert engine.waiting_for_initial_inputs
+    finally:
+        monkeypatch.setattr(ProcessEngine, 'inputs_ready', property(lambda self: True))
+        engine.graceful_shutdown()

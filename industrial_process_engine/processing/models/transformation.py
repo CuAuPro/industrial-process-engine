@@ -67,18 +67,23 @@ class TransformationModelController(ProcessModelController):
         return False
 
     def _start(self, processor: Any, event: ProcessEvent) -> None:
-        try:
-            run_id = self.begin(event.timestamp_ms, processor.run_id_factory)
-            processor.store.start_run(processor.config.process_id, run_id, event.timestamp_ms)
-        except Exception as error:
-            rejected_run_id = self.run_id
-            if self.run_id is not None:
-                self.finish()
+        if self.run_id is not None:
             processor.store.log_event(
                 event.timestamp_ms, processor.config.process_id, "PROCESS_START_REJECTED",
-                str(error)[:500], None, rejected_run_id,
+                "A transformation run is already active", None, self.run_id,
             )
             return
+        run_id = processor.run_id_factory(event.timestamp_ms)
+        try:
+            processor.store.start_run(processor.config.process_id, run_id, event.timestamp_ms)
+        except Exception as error:
+            processor.store.log_event(
+                event.timestamp_ms, processor.config.process_id, "PROCESS_START_REJECTED",
+                str(error)[:500], None, run_id,
+            )
+            return
+        self.run_id = run_id
+        self.start_ts = event.timestamp_ms
         processor.participant_ids.clear()
         processor.store.log_event(
             event.timestamp_ms, processor.config.process_id, "PROCESS_START",

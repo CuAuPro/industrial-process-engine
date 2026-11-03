@@ -126,7 +126,12 @@ class ProcessEngine:
         self._worker: threading.Thread | None = None
         self._worker_stop = threading.Event()
         self._inputs_initialized = threading.Event()
+        unknown_sources = self.hooks.startup_sources - {"mqtt", "opcua"}
+        if unknown_sources:
+            raise ValueError(f"Unknown startup sources: {sorted(unknown_sources)}")
         self._startup_hook_called = False
+        self._next_startup_at = 0.0
+        self._startup_lifecycle_revision = 0
         self._pending_startup: LifecycleSnapshot | None = None
         self._next_retention_at = time.monotonic()
         self.queue_dropped = 0
@@ -145,8 +150,8 @@ class ProcessEngine:
 
     @property
     def inputs_ready(self) -> bool:
-        mqtt_ready = not self.config.mqtt.enabled or self.mqtt_connected
-        opcua_ready = not self.config.opcua.enabled or self.opcua_connected
+        mqtt_ready = not self.config.mqtt.enabled or not self.config.mqtt.required_for_readiness or self.mqtt_connected
+        opcua_ready = not self.config.opcua.enabled or not self.config.opcua.required_for_readiness or self.opcua_connected
         return mqtt_ready and opcua_ready
 
     @property
@@ -157,6 +162,7 @@ class ProcessEngine:
         return {
             "mqtt": {
                 "enabled": self.config.mqtt.enabled,
+                "required_for_readiness": self.config.mqtt.required_for_readiness,
                 "status": (
                     self.mqtt.connection_status if self.mqtt else "DISABLED"
                 ),
@@ -165,6 +171,7 @@ class ProcessEngine:
             },
             "opcua": {
                 "enabled": self.config.opcua.enabled,
+                "required_for_readiness": self.config.opcua.required_for_readiness,
                 "status": (
                     self.opcua.connection_status if self.opcua else "DISABLED"
                 ),
@@ -321,33 +328,9 @@ class ProcessEngine:
         while not self._worker_stop.is_set():
             if time.monotonic() >= self._next_operational_at:
                 self._publish_operational()
-            if not self._inputs_initialized.is_set():
-                if self.inputs_ready:
-                    self._inputs_initialized.set()
-                else:
-                    self._worker_stop.wait(0.1)
-                    continue
-            if not self._startup_hook_called:
-                self._startup_hook_called = True
-                try:
-                    snapshot = self.hooks.on_startup(self.processor.hook_services)
-                    if snapshot is not None:
-                        snapshot = replace(
-                            snapshot,
-                            event=replace(snapshot.event, source="startup"),
-                        )
-                        if self._wait_for_startup_position(snapshot):
-                            self._pending_startup = snapshot
-                        else:
-                            self.processor.handle(snapshot)
-                            self.state_updated_ts = time.time_ns() // 1_000_000
-                            self._publish_operational()
-                except Exception as error:
-                    log.exception("Application startup hook failed")
-                    self.store.log_event(
-                        time.time_ns() // 1_000_000, self.config.process_id,
-                        "STARTUP_HOOK_FAILED", str(error)[:500],
-                    )
+            if self.inputs_ready:
+                self._inputs_initialized.set()
+            self._try_startup()
             boundary_ms = self.processor.next_time_boundary_ms()
             now_ms = time.time_ns() // 1_000_000
             now_monotonic = time.monotonic()
@@ -368,6 +351,8 @@ class ProcessEngine:
                 retention_timeout, max(0.0, (boundary_ms - now_ms) / 1000.0),
             )
             timeout = min(timeout, max(0.0, self._next_operational_at - time.monotonic()))
+            if not self._startup_hook_called:
+                timeout = min(timeout, max(0.1, self._next_startup_at - time.monotonic()))
             try:
                 item = pending.pop() if pending else self.queue.get(timeout=timeout)
             except queue.Empty:
@@ -421,6 +406,37 @@ class ProcessEngine:
                 for _ in range(queue_items):
                     self.queue.task_done()
 
+    def _try_startup(self) -> None:
+        if self._startup_hook_called or time.monotonic() < self._next_startup_at:
+            return
+        # Ordinary lifecycle evidence supersedes a delayed fallback, even after a clear.
+        if self.processor.lifecycle_revision != self._startup_lifecycle_revision:
+            self._startup_hook_called = True
+            self._pending_startup = None
+            return
+        connected = {"mqtt": self.mqtt_connected, "opcua": self.opcua_connected}
+        if any(not connected[name] for name in self.hooks.startup_sources):
+            return
+        self._next_startup_at = time.monotonic() + 5.0
+        try:
+            snapshot = self.hooks.on_startup(self.processor.hook_services)
+        except Exception as error:
+            log.exception("Application startup hook failed")
+            self.store.log_event(
+                time.time_ns() // 1_000_000, self.config.process_id,
+                "STARTUP_HOOK_FAILED", str(error)[:500],
+            )
+            return
+        self._startup_hook_called = True
+        if snapshot is not None:
+            snapshot = replace(snapshot, event=replace(snapshot.event, source="startup"))
+            if self._wait_for_startup_position(snapshot) and snapshot.event.event_type == EventType.PROCESS_START:
+                self._pending_startup = snapshot
+            else:
+                self.processor.handle(snapshot)
+                self.state_updated_ts = time.time_ns() // 1_000_000
+                self._publish_operational()
+
     def _wait_for_startup_position(self, snapshot: LifecycleSnapshot) -> bool:
         position = self.config.position
         return bool(
@@ -432,6 +448,9 @@ class ProcessEngine:
 
     def _complete_pending_startup(self, item: Any) -> LifecycleSnapshot | None:
         if self._pending_startup is None:
+            return None
+        if self.processor.lifecycle_revision != self._startup_lifecycle_revision:
+            self._pending_startup = None
             return None
         position = self._position_update(item)
         if position is None:

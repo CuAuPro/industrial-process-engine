@@ -125,6 +125,7 @@ class ProcessProcessor(
         self.consumption = ConsumptionAllocator(config.process_id, consumption_metrics)
         self.participant_ids: set[str] = set()
         self.last_lifecycle_timestamp_ms: int | None = None
+        self.lifecycle_revision = 0
         self.run_id_factory = run_id_factory
         self.opcua_client = opcua_client
         self.hooks = hooks or ProcessHooks()
@@ -291,6 +292,8 @@ class ProcessProcessor(
         return min(boundaries, default=None)
 
     def _event(self, event: ProcessEvent, snapshot: SignalBatch | None = None) -> None:
+        if event.source != "startup":
+            self.lifecycle_revision += 1
         if event.event_type in {
             EventType.PRODUCT_ENTER, EventType.PRODUCT_UPDATE,
             EventType.PRODUCT_EXIT, EventType.PRODUCT_ABORT,

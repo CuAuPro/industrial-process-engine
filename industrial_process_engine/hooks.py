@@ -9,6 +9,9 @@ from industrial_process_engine.domain import (
 
 
 class OpcUaReader(Protocol):
+    @property
+    def connected(self) -> bool: ...
+
     def read_many(self, names: list[str] | tuple[str, ...], reason: str) -> SignalBatch:
         ...
 
@@ -33,6 +36,8 @@ class ProcessEndPreparation:
 
 class ProcessHooks:
     """Typed application extension points; default implementations do nothing."""
+
+    startup_sources: frozenset[str] = frozenset()
 
     def on_startup(self, services: HookServices) -> LifecycleSnapshot | None:
         return None

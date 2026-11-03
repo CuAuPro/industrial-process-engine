@@ -33,6 +33,7 @@ class StrictConfigModel(BaseModel):
 
 
 class MqttConfig(StrictConfigModel):
+    required_for_readiness: bool = True
     enabled: bool = True
     connection: MqttConnection = Field(default_factory=lambda: MqttConnection(host="localhost"))
     payload_format: Literal["value_array", "flat"]
@@ -270,6 +271,7 @@ class LifecycleConfig(StrictConfigModel):
 
 
 class OpcUaConfig(StrictConfigModel):
+    required_for_readiness: bool = True
     enabled: bool = False
     connection: OpcUaConnection = Field(default_factory=lambda: OpcUaConnection(
         endpoint="opc.tcp://localhost:4840", security_policy="None", security_mode="None",
