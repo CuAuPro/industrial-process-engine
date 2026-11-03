@@ -1,37 +1,324 @@
 from __future__ import annotations
 
 import logging
-import math
-import time
-from dataclasses import asdict, replace
+from dataclasses import replace
 from typing import Any, Callable, Mapping
 
-from industrial_process_engine.aggregation.aggregator import Aggregator, NullProductAggregator
-from industrial_process_engine.aggregation.process_time import ProcessTimeAggregator
-from industrial_process_engine.aggregation.spatial import SpatialDistanceAggregator
 from industrial_process_engine.config import AppConfig
 from industrial_process_engine.domain import (
-    CommandType, ControlCommand, EventType, LifecycleSnapshot, ProcessContext, ProcessProduct,
-    ProductContext, ProductFieldValue, ProductState, ProcessEvent, ServiceState, SignalBatch, SignalUpdate,
-    SignalValue, TimeTick, TrackingStatus, WindowQuality, WindowRecord,
+    CommandType, ControlCommand, EventType, ProcessContext, ProcessProduct,
+    ProductContext, ProductFieldValue, ProductState, ProcessEvent, ServiceState, SignalBatch, SignalValue,
 )
 from industrial_process_engine.storage.sqlite import SQLiteStore
 from industrial_process_engine.input.opcua_client import OpcUaClient
 from industrial_process_engine.hooks import HookServices, ProcessHooks, ProcessStartPreparation
-from .derived_signals import DerivedSignal, DerivedSignalEngine
 from .lifecycle_rules import LifecycleRuleEvaluator
-from .position_tracker import PositionTracker
-from .global_transport import GlobalTransportTracker, TransportMovement
 from .product_fields import ProductField, ProductFieldEngine, ProductSummaryContext
-from .consumption import ConsumptionAllocator, ConsumptionMetric
-from .run_id import generate_run_id
-
+from .models import create_model_controller
 
 log = logging.getLogger("industrial_process_engine.processing.process_processor")
 
+from typing import TYPE_CHECKING
+from industrial_process_engine.lifecycle import LifecyclePolicy, LifecycleContext, ProcessView, ProductView, snapshot_signals
+
+if TYPE_CHECKING:
+    from .tracking_coordinator import TrackingCoordinator
+    from .signal_coordinator import SignalAggregationCoordinator
+    from .state_manager import ProcessorStateManager
 
 class LifecycleCoordinator:
-    """Coordinates product membership, summaries, run completion and spatial draining."""
+    tracking: TrackingCoordinator
+    signals: SignalAggregationCoordinator
+    checkpointing: ProcessorStateManager
+
+    def __init__(
+        self, config: AppConfig, store: SQLiteStore, signals: SignalAggregationCoordinator,
+        tracking: TrackingCoordinator, *, product_fields: Mapping[str, ProductField] | None,
+        run_id_factory: Callable[[int], str], opcua_client: OpcUaClient | None,
+        hooks: ProcessHooks | None, lifecycle_policy: LifecyclePolicy | None, clock: Callable[[], int],
+    ) -> None:
+        self.config = config
+        self.store = store
+        self._now = clock
+        self.signals = signals
+        self.tracking = tracking
+        if config.lifecycle.source == "python" and not callable(lifecycle_policy):
+            raise ValueError("lifecycle.source: python requires a lifecycle_policy function")
+        self.lifecycle_policy = lifecycle_policy
+        self.model_controller = create_model_controller(config.process)
+        self.active_run_id: str | None = None
+        self.active_start_ts: int | None = None
+        self.service_state = ServiceState.STARTING
+        self.spatial_contexts: dict[str, tuple[ProductContext, ...]] = {}
+        self.current_product: ProductContext | None = None
+        self.current_products: tuple[ProductContext, ...] = ()
+        self.product_fields = ProductFieldEngine(
+            product_fields, config.signal_names | set(self.signals.derived_signals.derived_signals),
+        )
+        self.participant_ids: set[str] = set()
+        self.last_lifecycle_timestamp_ms: int | None = None
+        self.lifecycle_revision = 0
+        self.run_id_factory = run_id_factory
+        self.opcua_client = opcua_client
+        self.hooks = hooks or ProcessHooks()
+        self.hook_services = HookServices(opcua=opcua_client)
+        self.rules = LifecycleRuleEvaluator(config.lifecycle.rules if config.lifecycle.source != "python" else [])
+        self.restart_requested = False
+        self.awaiting_reconciliation = False
+        self.pending_product_id: str | None = None
+        self.pending_product_timestamp_ms: int | None = None
+        self.provisional_run_id: str | None = None
+        self.provisional_product_id: str | None = None
+        self.late_binding_timeout_reported = False
+
+    def start(self) -> None:
+        durable_signals = {
+            name: SignalValue(**value)
+            for name, value in self.store.load_signal_state(self.config.process_id).items()
+        }
+        checkpoint = self.store.load_checkpoint(self.config.process_id)
+        if checkpoint:
+            self.checkpointing._restore(checkpoint)
+            self.signals.merge_durable_signals(durable_signals)
+            if self.current_product:
+                changed = self.product_fields.project_inputs(
+                    self.current_products, self.signals.signal_state, set(self.signals.signal_state), self._now(),
+                )
+                self._evaluate_product_fields(
+                    self._now(), changed_fields=changed,
+                    changed_signals=set(self.signals.signal_state), force=True,
+                )
+                self.awaiting_reconciliation = True
+                self.store.log_event(
+                    self._now(), self.config.process_id, "RECOVERY", "Restored active product checkpoint",
+                    self.current_product.product_id, self.current_product.run_id,
+                )
+            else:
+                self.store.log_event(
+                    self._now(), self.config.process_id, "RECOVERY",
+                    "Restored pending product lifecycle state", self.pending_product_id,
+                )
+        else:
+            self.signals.merge_durable_signals(durable_signals)
+        if self.signals.process_time_aggregator is not None:
+            now = self._now()
+            saved_time = self.store.load_process_time_checkpoint(self.config.process_id)
+            if saved_time:
+                self.signals.process_time_aggregator.restore(saved_time, now)
+            else:
+                self.signals.process_time_aggregator.start(now)
+        self.service_state = ServiceState.RUNNING
+        self.store.log_event(self._now(), self.config.process_id, "SERVICE_START", "Service processing started")
+
+    def _event(self, event: ProcessEvent, snapshot: SignalBatch | None = None) -> None:
+        before = (self.current_product, self.active_run_id, self.awaiting_reconciliation,
+                  self.last_lifecycle_timestamp_ms)
+        self._apply_event(event, snapshot)
+        after = (self.current_product, self.active_run_id, self.awaiting_reconciliation,
+                 self.last_lifecycle_timestamp_ms)
+        if event.source != "startup" and before != after:
+            self.lifecycle_revision += 1
+
+    def _apply_event(self, event: ProcessEvent, snapshot: SignalBatch | None = None) -> None:
+        if event.event_type in {
+            EventType.PRODUCT_ENTER, EventType.PRODUCT_UPDATE,
+            EventType.PRODUCT_EXIT, EventType.PRODUCT_ABORT,
+        }:
+            self._product_event(event)
+            return
+        if self._run_event(event):
+            return
+        if event.source == "explicit" and self.config.lifecycle.source == "derived":
+            return
+        if event.source == "derived" and self.config.lifecycle.source == "explicit":
+            return
+        if (
+            self.tracking.transport is not None and self.tracking.transport.last_ts is not None
+            and event.timestamp_ms < self.tracking.transport.last_ts
+        ):
+            self.store.log_event(
+                event.timestamp_ms, self.config.process_id, f"{event.event_type}_REJECTED",
+                "Lifecycle event predates the global transport cursor", event.product_id,
+            )
+            return
+        self.signals._advance_consumption(event.timestamp_ms, str(event.event_type))
+        self.tracking._advance_spatial_drains(event.timestamp_ms)
+        self.tracking._advance_spatial_to(event.timestamp_ms)
+        if self.config.aggregation.mode == "time" and not self.awaiting_reconciliation:
+            self.signals._advance_time(event.timestamp_ms)
+        if self.awaiting_reconciliation and self.current_product:
+            if event.event_type == EventType.PROCESS_END:
+                product_id = self.current_product.product_id
+                run_id = self.current_product.run_id
+                reason = "Live process reported no active product after restart"
+                self.store.fail_product(self.config.process_id, run_id, ProductState.ERROR, event.timestamp_ms, reason)
+                self.store.log_event(
+                    event.timestamp_ms, self.config.process_id, "PROCESS_ERROR", reason, product_id, run_id,
+                )
+                log.warning(
+                    "Recovery ended unmatched run run_id=%s product_id=%s: %s",
+                    run_id, product_id, reason,
+                )
+                self._clear_product()
+                self.awaiting_reconciliation = False
+                return
+            if event.event_type == EventType.PROCESS_START:
+                live_product_id = event.product_id or self._product_id()
+                active_ids = {product.product_id for product in self.current_products}
+                if live_product_id in active_ids:
+                    self.awaiting_reconciliation = False
+                    self.tracking._reconcile(event.timestamp_ms)
+                    self.store.log_event(
+                        event.timestamp_ms, self.config.process_id, "RECOVERY",
+                        "Live product matches checkpoint", live_product_id,
+                        self.current_product.run_id,
+                    )
+                    log.info(
+                        "Recovered active run run_id=%s product_id=%s",
+                        self.current_product.run_id, live_product_id,
+                    )
+                    return
+                if live_product_id is None and self.config.lifecycle.product_id is None:
+                    try:
+                        preparation = self.hooks.before_process_start(
+                            event, None, self.hook_services,
+                        )
+                    except Exception as error:
+                        self.store.log_event(
+                            event.timestamp_ms, self.config.process_id,
+                            "PROCESS_START_HOOK_FAILED",
+                            f"Process recovery snapshot failed: {error}"[:500],
+                            None, self.current_product.run_id,
+                        )
+                        log.warning("Could not reconcile active process: %s", error)
+                        return
+                    prepared_ids = {product.product_id for product in preparation.products}
+                    if prepared_ids and prepared_ids == active_ids:
+                        if preparation.snapshot is not None:
+                            self.signals._apply_snapshot(preparation.snapshot)
+                        for product in self.current_products:
+                            self.product_fields.assign(
+                                product, preparation.context, event.timestamp_ms,
+                            )
+                        self.awaiting_reconciliation = False
+                        self.tracking._reconcile(event.timestamp_ms)
+                        self.store.log_event(
+                            event.timestamp_ms, self.config.process_id, "RECOVERY",
+                            "Live process products match checkpoint", None,
+                            self.current_product.run_id,
+                        )
+                        log.info(
+                            "Recovered active run run_id=%s products=%s",
+                            self.current_product.run_id, sorted(active_ids),
+                        )
+                        return
+                    self.awaiting_reconciliation = False
+                    self._start_product(event, snapshot, preparation)
+                    return
+                self.awaiting_reconciliation = False
+                if self.config.aggregation.mode == "time":
+                    self.signals._advance_time(event.timestamp_ms, {})
+        if event.event_type == EventType.PROCESS_START:
+            self._start_product(event, snapshot)
+        elif event.event_type == EventType.PROCESS_END:
+            if snapshot is not None:
+                self.signals._apply_snapshot(snapshot)
+            self._end_product(event)
+        elif event.event_type == EventType.PROCESS_ABORT:
+            self._abort_product(event)
+        else:
+            self.store.log_event(
+                event.timestamp_ms, self.config.process_id, str(event.event_type),
+                f"{event.source} lifecycle event",
+                self.current_product.product_id if self.current_product else None,
+                self.current_product.run_id if self.current_product else None,
+            )
+
+    def _control(self, command: ControlCommand) -> None:
+        now = self._now()
+        if command.command == CommandType.PAUSE and self.service_state == ServiceState.RUNNING:
+            self.signals._advance_process_time(now)
+            self.checkpointing.checkpoint(now)
+            self.service_state = ServiceState.PAUSED
+        elif command.command == CommandType.RESUME and self.service_state == ServiceState.PAUSED:
+            if self.signals.process_time_aggregator is not None:
+                saved = self.store.load_process_time_checkpoint(self.config.process_id)
+                if saved:
+                    self.signals.process_time_aggregator.restore(saved, now)
+                else:
+                    self.signals.process_time_aggregator.start(now)
+                self.store.save_process_time_checkpoint(
+                    self.config.process_id, self.signals.process_time_aggregator.snapshot(), now,
+                )
+            self.service_state = ServiceState.RUNNING
+        elif command.command in {CommandType.STOP, CommandType.RESTART}:
+            self.signals._advance_process_time(now)
+            self.signals._advance_consumption(now, "SHUTDOWN_CHECKPOINT")
+            self.checkpointing.checkpoint(now)
+            self.service_state = ServiceState.STOPPED
+            self.restart_requested = command.command == CommandType.RESTART
+        self.store.log_event(
+            now, self.config.process_id, f"SERVICE_{command.command}", f"Control command {command.command}",
+            self.current_product.product_id if self.current_product else None,
+            self.current_product.run_id if self.current_product else None,
+        )
+
+    def _product_id(self) -> str | None:
+        product_id = self.config.lifecycle.product_id
+        if product_id is None:
+            return None
+        return self._normalized_product_id(self.signals.signal_state.get(product_id.signal))
+
+    @staticmethod
+    def _normalized_product_id(signal: SignalValue | None) -> str | None:
+        if not signal or not signal.quality:
+            return None
+        value = str(signal.value).strip()
+        return value if value and value != "0" else None
+
+    @staticmethod
+    def _merge_snapshots(first: SignalBatch | None, second: SignalBatch) -> SignalBatch:
+        if first is None:
+            return second
+        return SignalBatch(
+            updates=(*first.updates, *second.updates),
+            timestamp_ms=max(first.timestamp_ms, second.timestamp_ms),
+            source="process_start",
+            reason="process_start",
+            errors=(*first.errors, *second.errors),
+        )
+
+    def _notify_hook(self, name: str, *args: Any) -> None:
+        try:
+            getattr(self.hooks, name)(*args)
+        except Exception as error:
+            product = self.current_product
+            self.store.log_event(
+                self._now(), self.config.process_id, "HOOK_ERROR",
+                f"{name}: {error}"[:500],
+                product.product_id if product else None,
+                product.run_id if product else None,
+            )
+            log.exception("Application hook %s failed", name)
+
+    def _hook_process(self) -> ProcessContext:
+        if not self.current_product:
+            raise RuntimeError("no active process")
+        return ProcessContext(
+            run_id=self.current_product.run_id,
+            start_ts=self.current_product.start_ts,
+            products=tuple(
+                ProductContext(
+                    run_id=product.run_id, product_id=product.product_id,
+                    start_ts=product.start_ts,
+                    context={
+                        name: ProductFieldValue(value.value, value.quality, value.timestamp_ms)
+                        for name, value in product.context.items()
+                    },
+                )
+                for product in self.current_products
+            ),
+        )
 
     def _product_event(self, event: ProcessEvent) -> None:
         product_id = str(event.product_id or "").strip()
@@ -42,16 +329,16 @@ class LifecycleCoordinator:
             self._reject_product_event(event, "Out-of-order lifecycle event")
             return
         if (
-            self.transport is not None and self.transport.last_ts is not None
-            and event.timestamp_ms < self.transport.last_ts
+            self.tracking.transport is not None and self.tracking.transport.last_ts is not None
+            and event.timestamp_ms < self.tracking.transport.last_ts
         ):
             self._reject_product_event(event, "Lifecycle event predates the global transport cursor")
             return
-        self._advance_consumption(event.timestamp_ms, str(event.event_type))
-        self._advance_spatial_drains(event.timestamp_ms)
-        self._advance_spatial_to(event.timestamp_ms)
+        self.signals._advance_consumption(event.timestamp_ms, str(event.event_type))
+        self.tracking._advance_spatial_drains(event.timestamp_ms)
+        self.tracking._advance_spatial_to(event.timestamp_ms)
         if self.config.aggregation.mode == "time" and self.current_product:
-            self._advance_time(event.timestamp_ms)
+            self.signals._advance_time(event.timestamp_ms)
         if (
             self._is_current_provisional()
             and event.event_type in {EventType.PRODUCT_ENTER, EventType.PRODUCT_UPDATE}
@@ -68,7 +355,7 @@ class LifecycleCoordinator:
             self._exit_product(event, product_id, event.event_type == EventType.PRODUCT_ABORT)
 
     def _enter_product(self, event: ProcessEvent, product_id: str) -> None:
-        owned_run_id = self.model_controller.active_run_id
+        owned_run_id = self.active_run_id
         try:
             parents = self.model_controller.validate_enter(
                 product_id, event.parent_product_ids, len(self.current_products),
@@ -77,7 +364,7 @@ class LifecycleCoordinator:
                     and self.store.product_exists(
                         self.config.process_id, owned_run_id, parent,
                     )
-                ),
+                ), run_active=self.active_run_id is not None,
             )
         except ValueError as error:
             self._reject_product_event(event, str(error))
@@ -96,10 +383,10 @@ class LifecycleCoordinator:
                 values = {**event.context, **dict(preparation.context)}
                 self.product_fields.validate_assignments(values)
                 self.product_fields.initialize(
-                    product, values, self.signal_state, event.timestamp_ms,
+                    product, values, self.signals.signal_state, event.timestamp_ms,
                 )
-                self.model_controller.persist_product(
-                    self.store, self.config.process_id, product, parents, event.timestamp_ms,
+                self._persist_product(
+                    product, parents, event.timestamp_ms,
                 )
             except Exception as error:
                 self._reject_product_event(event, f"Invalid product: {error}")
@@ -108,14 +395,14 @@ class LifecycleCoordinator:
             self.current_products = (product,)
             self.participant_ids.add(product_id)
             self.last_lifecycle_timestamp_ms = event.timestamp_ms
-            self.aggregator.start(product.run_id, product_id, event.timestamp_ms)
+            self.signals.aggregator.start(product.run_id, product_id, event.timestamp_ms)
             self.store.log_event(
                 event.timestamp_ms, self.config.process_id, "PRODUCT_ENTER",
                 "Product entered processing", product_id, product.run_id,
             )
             log.info("Product entered run_id=%s product_id=%s", product.run_id, product_id)
             self._notify_hook("after_product_enter", product)
-            self.checkpoint(event.timestamp_ms)
+            self.checkpointing.checkpoint(event.timestamp_ms)
             return
         if not self.current_product:
             try:
@@ -129,22 +416,22 @@ class LifecycleCoordinator:
                 log.info("Product entered run_id=%s product_id=%s", product.run_id, product_id)
                 self._notify_hook("after_product_enter", product)
             return
-        if self.spatial_enabled:
+        if self.tracking.spatial_enabled:
             self._reject_product_event(
                 event, "A spatial origin already contains an active product; exit it before the next entry",
             )
             return
-        cut = self.aggregator.cut(event.timestamp_ms)
+        cut = self.signals.aggregator.cut(event.timestamp_ms)
         if cut:
-            self._persist_windows([cut])
+            self.signals._persist_windows([cut])
         try:
             preparation = self.hooks.before_product_enter(event, product_id, self.hook_services)
             values = {**event.context, **dict(preparation.context)}
             self.product_fields.validate_assignments(values)
             product = ProductContext(self.current_product.run_id, product_id, event.timestamp_ms)
-            self.product_fields.initialize(product, values, self.signal_state, event.timestamp_ms)
-            self.model_controller.persist_product(
-                self.store, self.config.process_id, product, parents, event.timestamp_ms,
+            self.product_fields.initialize(product, values, self.signals.signal_state, event.timestamp_ms)
+            self._persist_product(
+                product, parents, event.timestamp_ms,
             )
         except Exception as error:
             self._reject_product_event(event, f"Invalid product fields: {error}")
@@ -152,8 +439,8 @@ class LifecycleCoordinator:
         self.current_products = (*self.current_products, product)
         self.participant_ids.add(product_id)
         self.last_lifecycle_timestamp_ms = event.timestamp_ms
-        self._advance_consumption(event.timestamp_ms, "PRODUCT_ENTER")
-        self.checkpoint(event.timestamp_ms)
+        self.signals._advance_consumption(event.timestamp_ms, "PRODUCT_ENTER")
+        self.checkpointing.checkpoint(event.timestamp_ms)
         self.store.log_event(event.timestamp_ms, self.config.process_id, "PRODUCT_ENTER",
                              "Product entered processing", product_id, product.run_id)
         log.info("Product entered run_id=%s product_id=%s", product.run_id, product_id)
@@ -174,8 +461,8 @@ class LifecycleCoordinator:
             return
         self.last_lifecycle_timestamp_ms = event.timestamp_ms
         self._evaluate_product_fields(event.timestamp_ms, changed_fields=changed)
-        self._advance_consumption(event.timestamp_ms, "PRODUCT_UPDATE")
-        self.checkpoint(event.timestamp_ms)
+        self.signals._advance_consumption(event.timestamp_ms, "PRODUCT_UPDATE")
+        self.checkpointing.checkpoint(event.timestamp_ms)
         self.store.log_event(event.timestamp_ms, self.config.process_id, "PRODUCT_UPDATE",
                              f"Updated fields: {sorted(changed)}", product_id, product.run_id)
         log.info(
@@ -187,30 +474,30 @@ class LifecycleCoordinator:
     def _exit_product(self, event: ProcessEvent, product_id: str, aborted: bool) -> None:
         product = next((p for p in self.current_products if p.product_id == product_id), None)
         if product is None:
-            if aborted and self.spatial_aggregator is not None:
+            if aborted and self.tracking.spatial_aggregator is not None:
                 draining = next((
-                    item for item in self.spatial_aggregator.products.values()
+                    item for item in self.tracking.spatial_aggregator.products.values()
                     if item.product_id == product_id and item.exit_coordinate_m is not None
                 ), None)
                 if draining is not None:
-                    for record in self.spatial_aggregator.finalize(draining.run_id):
+                    for record in self.tracking.spatial_aggregator.finalize(draining.run_id):
                         self.store.persist_window(record)
                     self.store.abort_draining_process(
                         self.config.process_id, draining.run_id, event.timestamp_ms,
                         "Lifecycle abort during downstream drain",
                     )
                     self.product_fields.clear_run(draining.run_id)
-                    self.spatial_aggregator.remove(draining.run_id)
+                    self.tracking.spatial_aggregator.remove(draining.run_id)
                     self.spatial_contexts.pop(draining.run_id, None)
                     self.store.log_event(
                         event.timestamp_ms, self.config.process_id, "PRODUCT_ABORT",
                         "Draining product aborted", product_id, draining.run_id,
                     )
-                    self.checkpoint(event.timestamp_ms)
+                    self.checkpointing.checkpoint(event.timestamp_ms)
                     return
             self._reject_product_event(event, "Unknown or inactive product")
             return
-        if self.spatial_enabled:
+        if self.tracking.spatial_enabled:
             if aborted:
                 self._abort_product(ProcessEvent(
                     EventType.PROCESS_ABORT, event.timestamp_ms, product_id,
@@ -229,16 +516,16 @@ class LifecycleCoordinator:
             log.info("Product exited origin run_id=%s product_id=%s", product.run_id, product_id)
             self._notify_hook("after_product_exit", product, event.timestamp_ms, str(event.event_type))
             return
-        cut = self.aggregator.cut(event.timestamp_ms)
+        cut = self.signals.aggregator.cut(event.timestamp_ms)
         if cut:
-            self._persist_windows([cut])
+            self.signals._persist_windows([cut])
         try:
             preparation = self.hooks.before_product_exit(event, product, self.hook_services)
             self.product_fields.assign(product, preparation.context, event.timestamp_ms)
         except Exception as error:
             self.store.log_event(event.timestamp_ms, self.config.process_id, "PRODUCT_EXIT_HOOK_FAILED",
                                  str(error)[:500], product_id, product.run_id)
-        self._advance_consumption(event.timestamp_ms, "PRODUCT_ABORT" if aborted else "PRODUCT_EXIT")
+        self.signals._advance_consumption(event.timestamp_ms, "PRODUCT_ABORT" if aborted else "PRODUCT_EXIT")
         windows = tuple(self.store.windows_for_product(self.config.process_id, product.run_id, product_id))
         summary, errors = self.product_fields.calculate_summary(ProductSummaryContext(
             product=product, end_ts=event.timestamp_ms, windows=windows, products=self.current_products,
@@ -261,38 +548,32 @@ class LifecycleCoordinator:
         )
         self._notify_hook("after_product_exit", product, event.timestamp_ms, str(event.event_type))
         if remaining:
-            self._advance_consumption(event.timestamp_ms, "MEMBERSHIP_CHANGED")
-            self.checkpoint(event.timestamp_ms)
+            self.signals._advance_consumption(event.timestamp_ms, "MEMBERSHIP_CHANGED")
+            self.checkpointing.checkpoint(event.timestamp_ms)
             return
         if not self.model_controller.close_on_last_product_exit:
             self.current_product = None
             self.current_products = ()
-            self.aggregator.run_id = None
-            self.aggregator.product_id = None
-            self.aggregator.segment_active = False
-            self.checkpoint(event.timestamp_ms)
+            self.signals.aggregator.run_id = None
+            self.signals.aggregator.product_id = None
+            self.signals.aggregator.segment_active = False
+            self.checkpointing.checkpoint(event.timestamp_ms)
             return
         for participant_id in self.participant_ids:
             self.store.update_product_summary_values(
                 self.config.process_id, product.run_id, participant_id,
-                self.consumption.summary_values(participant_id),
+                self.signals.consumption.summary_values(participant_id),
             )
         self.store.complete_run(self.config.process_id, product.run_id, event.timestamp_ms)
         self.product_fields.clear_run(product.run_id)
         self._clear_product()
-        self.checkpoint(event.timestamp_ms)
+        self.checkpointing.checkpoint(event.timestamp_ms)
 
     def _reject_product_event(self, event: ProcessEvent, message: str) -> None:
         self.store.log_event(event.timestamp_ms, self.config.process_id,
                              f"{event.event_type}_REJECTED", message[:500], event.product_id,
                              self.current_product.run_id if self.current_product else None)
         log.warning("Rejected %s for %s: %s", event.event_type, event.product_id, message)
-
-    def _advance_consumption(self, timestamp_ms: int, reason: str) -> None:
-        run_id = self.current_product.run_id if self.current_product else None
-        self.consumption.advance(
-            timestamp_ms, run_id, self.current_products, self.signal_state, reason=reason,
-        )
 
     def _start_product(
         self, event: ProcessEvent, snapshot: SignalBatch | None = None,
@@ -359,7 +640,7 @@ class LifecycleCoordinator:
             )
             log.warning("Rejected process start: duplicate product IDs were supplied")
             return
-        if self.spatial_enabled and len(product_ids) != 1:
+        if self.tracking.spatial_enabled and len(product_ids) != 1:
             self.store.log_event(
                 event.timestamp_ms, self.config.process_id, "PROCESS_START_REJECTED",
                 "Spatial origin tracking requires one product per run", product_ids[0],
@@ -377,8 +658,8 @@ class LifecycleCoordinator:
             )
             log.warning("Rejected process start: invalid product fields: %s", error)
             return
-        initial_segment_no = self._configured_segment_no(for_start=True)
-        if self._uses_segment_reset() and initial_segment_no is None:
+        initial_segment_no = self.tracking._configured_segment_no(for_start=True)
+        if self.tracking._uses_segment_reset() and initial_segment_no is None:
             self.store.log_event(
                 event.timestamp_ms, self.config.process_id, "PROCESS_START_REJECTED",
                 "No valid positive segment number is available", product_ids[0],
@@ -389,11 +670,11 @@ class LifecycleCoordinator:
             return
         had_current = self.current_product is not None
         boundary_rebased = bool(
-            had_current and self._uses_segment_reset()
-            and self.last_direct_reset_timestamp_ms is not None
+            had_current and self.tracking._uses_segment_reset()
+            and self.tracking.last_direct_reset_timestamp_ms is not None
             and (
-                self.pending_segment_reset_timestamp_ms is not None
-                or self.aggregator.axis_position <= 1e-12
+                self.tracking.pending_segment_reset_timestamp_ms is not None
+                or self.signals.aggregator.axis_position <= 1e-12
             )
         )
         if self.current_product:
@@ -412,7 +693,7 @@ class LifecycleCoordinator:
                 old_run_id, product_ids,
             )
         if snapshot is not None:
-            self._apply_snapshot(snapshot)
+            self.signals._apply_snapshot(snapshot)
         run_id = self.run_id_factory(event.timestamp_ms)
         common_context = dict(event.context)
         common_context.update(preparation.context)
@@ -424,7 +705,7 @@ class LifecycleCoordinator:
                 )
                 self.product_fields.initialize(
                     context, {**common_context, **dict(product.context)},
-                    self.signal_state, event.timestamp_ms,
+                    self.signals.signal_state, event.timestamp_ms,
                 )
                 contexts_list.append(context)
         except (TypeError, ValueError, ArithmeticError) as error:
@@ -464,100 +745,25 @@ class LifecycleCoordinator:
             self.provisional_run_id = None
             self.provisional_product_id = None
             self.late_binding_timeout_reported = False
-        if self.spatial_enabled:
+        if self.tracking.spatial_enabled:
             self.spatial_contexts[run_id] = contexts
         self.participant_ids = set(product_ids)
         self.last_lifecycle_timestamp_ms = event.timestamp_ms
         self.pending_product_id = None
         self.pending_product_timestamp_ms = None
-        self.position_reset_timestamp_ms = None
-        self.pending_segment_signal_timestamp_ms = None
-        self.pending_segment_signal_value = None
-        self.segment_signal_initialized = False
-        self.last_segment_signal_value = None
-        if self._uses_segment_reset() and self._segment_signal_name():
-            live_segment = self.signal_state.get(self._segment_signal_name())
-            if live_segment and live_segment.quality:
-                self.segment_signal_initialized = True
-                self.last_segment_signal_value = live_segment.value
-        self.pending_segment_reset_timestamp_ms = None
-        self.pending_segment_reset_value = None
-        self.segment_rebase_pending = False
-        self.product_rebase_pending = False
-        self.used_segment_numbers = {initial_segment_no or 1}
-        start_position_m = 0.0
-        if event.source == "startup" and self.config.position is not None:
-            live_position = self.signal_state.get(self.config.position.signal)
-            if live_position and live_position.quality:
-                start_position_m = max(0.0, float(live_position.value))
-        if self.position is not None and not self.spatial_enabled:
-            assert self.config.position is not None
-            if self.config.position.source == "direct":
-                live_position = self.signal_state.get(self.config.position.signal)
-                if live_position and live_position.quality:
-                    self.position.raw_position = float(live_position.value)
-            self.position.start_product(event.timestamp_ms)
-            self.position.position_m = start_position_m
-            self.position.speed_path_m = start_position_m
-            self.position.furthest_position_m = start_position_m
-            if (self._uses_segment_reset() and not boundary_rebased
-                    and (had_current or (initial_segment_no == 1 and event.source != "startup"
-                                         and self.position.raw_position is not None
-                                         and self.position.raw_position > 0))):
-                self.position.pause_segment()
-                self.product_rebase_pending = True
-        if self.spatial_enabled:
-            assert self.spatial_aggregator is not None and self.transport is not None
-            self.spatial_aggregator.start(
-                run_id, product_ids[0], event.timestamp_ms, self.transport.position_m,
-                start_position_m,
-            )
-        else:
-            self.aggregator.start(
-                run_id, product_ids[0], event.timestamp_ms, initial_segment_no or 1,
-                start_position_m,
-            )
+        self.tracking.start_product(event, initial_segment_no, boundary_rebased, had_current, product_ids, run_id)
         self._evaluate_product_fields(event.timestamp_ms, force=True)
-        self._advance_consumption(event.timestamp_ms, "PRODUCT_ENTER")
+        self.signals._advance_consumption(event.timestamp_ms, "PRODUCT_ENTER")
         self.store.log_event(
             event.timestamp_ms, self.config.process_id, "PROCESS_START",
             f"Process started from {event.source} with {len(contexts)} product(s)", None, run_id,
         )
-        self.checkpoint(event.timestamp_ms)
+        self.checkpointing.checkpoint(event.timestamp_ms)
         log.info(
             "Started processing run run_id=%s products=%s source=%s",
             run_id, product_ids, event.source,
         )
         self._notify_hook("after_process_start", self._hook_process())
-
-    def _apply_snapshot(self, snapshot: SignalBatch) -> None:
-        if self.spatial_enabled and self.transport is not None:
-            movement = self.transport.process_group(
-                snapshot.timestamp_ms, snapshot.updates, self.signal_state,
-                force_fallback=bool(self.current_product is None and self.spatial_aggregator and any(
-                    product.exit_coordinate_m is not None
-                    for product in self.spatial_aggregator.products.values()
-                )),
-            )
-            if movement:
-                self._apply_spatial_movement(movement)
-        self._apply_signal_values(snapshot.updates)
-        derived = self.derived_signals.evaluate(self.signal_state, snapshot.timestamp_ms)
-        self._apply_signal_values(derived)
-        changed_signals = {update.name for update in (*snapshot.updates, *derived)}
-        changed_fields = self.product_fields.project_inputs(
-            self.current_products, self.signal_state, changed_signals, snapshot.timestamp_ms,
-        )
-        self._evaluate_product_fields(
-            snapshot.timestamp_ms, changed_fields=changed_fields,
-            changed_signals=changed_signals,
-        )
-        for error in snapshot.errors:
-            self.store.log_event(
-                snapshot.timestamp_ms, self.config.process_id, "OPCUA_READ_WARNING", error[:500],
-                self.current_product.product_id if self.current_product else None,
-                self.current_product.run_id if self.current_product else None,
-            )
 
     def _end_product(self, event: ProcessEvent) -> None:
         if not self.current_product:
@@ -583,7 +789,7 @@ class LifecycleCoordinator:
 
     def _complete_current(self, timestamp_ms: int, reason: str) -> None:
         assert self.current_product is not None
-        if self.spatial_enabled:
+        if self.tracking.spatial_enabled:
             self._begin_spatial_drain(timestamp_ms, reason)
             return
         products = self.current_products
@@ -591,8 +797,8 @@ class LifecycleCoordinator:
         start_ts = self.current_product.start_ts
         self._prepare_process_end(timestamp_ms, reason)
         self._evaluate_product_fields(timestamp_ms, force=True)
-        partial = self.aggregator.finalize_partial(timestamp_ms)
-        partials = self._windows_for_products(partial) if partial else ()
+        partial = self.signals.aggregator.finalize_partial(timestamp_ms)
+        partials = self.signals._windows_for_products(partial) if partial else ()
         summaries: dict[str, dict[str, Any | None]] = {}
         summary_errors: list[tuple[str, str]] = []
         for product in products:
@@ -602,7 +808,7 @@ class LifecycleCoordinator:
             product_partial = next(
                 (record for record in partials if record.product_id == product.product_id), None,
             )
-            windows = tuple([*existing, *([self._window_mapping(product_partial)] if product_partial else [])])
+            windows = tuple([*existing, *([self.signals._window_mapping(product_partial)] if product_partial else [])])
             values, errors = self.product_fields.calculate_summary(ProductSummaryContext(
                 product=product, end_ts=timestamp_ms, windows=windows, products=products,
             ))
@@ -611,11 +817,11 @@ class LifecycleCoordinator:
         self.store.complete_process(
             self.config.process_id, run_id, timestamp_ms, partials, summaries,
         )
-        if self._uses_segment_reset() and self.aggregator.segment_active:
-            self.aggregator.pause_segment(timestamp_ms)
-            if self.position is not None:
-                self.position.pause_segment()
-            self._notify_segment_end(timestamp_ms, reason)
+        if self.tracking._uses_segment_reset() and self.signals.aggregator.segment_active:
+            self.signals.aggregator.pause_segment(timestamp_ms)
+            if self.tracking.position is not None:
+                self.tracking.position.pause_segment()
+            self.tracking._notify_segment_end(timestamp_ms, reason)
         for product_id, error in summary_errors:
             self.store.log_event(
                 timestamp_ms, self.config.process_id, "PRODUCT_SUMMARY_ERROR", error[:500], product_id, run_id,
@@ -630,37 +836,445 @@ class LifecycleCoordinator:
         )
         self._clear_product()
 
+    def _prepare_process_end(self, timestamp_ms: int, reason: str) -> None:
+        assert self.current_product is not None
+        event = ProcessEvent(
+            EventType.PROCESS_END, timestamp_ms, source=reason.lower(),
+        )
+        try:
+            preparation = self.hooks.before_process_end(
+                event, self._hook_process(), self.hook_services,
+            )
+            if preparation.snapshot is not None:
+                self.signals._apply_snapshot(preparation.snapshot)
+            for product in self.current_products:
+                self.product_fields.assign(product, preparation.context, timestamp_ms)
+        except Exception as error:
+            message = f"Process end preparation failed: {error}"
+            self.store.log_event(
+                timestamp_ms, self.config.process_id, "PROCESS_END_HOOK_FAILED",
+                message[:500], self.current_product.product_id,
+                self.current_product.run_id,
+            )
+            log.warning(
+                "Continuing product completion run_id=%s product_id=%s: %s",
+                self.current_product.run_id, self.current_product.product_id, message,
+            )
+
+    def _abort_product(self, event: ProcessEvent) -> None:
+        if not self.current_product:
+            return
+        run_id = self.current_product.run_id
+        if self.tracking.spatial_enabled and self.tracking.spatial_aggregator is not None:
+            product = self.tracking.spatial_aggregator.products.get(run_id)
+            if product is not None and product.end_ts is None:
+                product.end_ts = event.timestamp_ms
+                product.material_length_m = max(
+                    0.0, (self.tracking.transport.position_m if self.tracking.transport else 0.0)
+                    - product.entry_coordinate_m,
+                )
+            for record in self.tracking.spatial_aggregator.finalize(run_id):
+                self.store.persist_window(record)
+        self.store.fail_process(
+            self.config.process_id, run_id, ProductState.ABORTED, event.timestamp_ms, "Lifecycle abort",
+        )
+        self.store.log_event(
+            event.timestamp_ms, self.config.process_id, "PROCESS_ABORT", "Process aborted", None, run_id,
+        )
+        log.warning("Aborted processing run run_id=%s", run_id)
+        if self.tracking.spatial_enabled and self.tracking.spatial_aggregator is not None:
+            if run_id in self.tracking.spatial_aggregator.products:
+                self.tracking.spatial_aggregator.remove(run_id)
+            self.spatial_contexts.pop(run_id, None)
+        self._clear_product()
+        self.checkpointing.checkpoint(event.timestamp_ms)
+
+    def _clear_product(self) -> None:
+        if self.current_product is not None:
+            self.product_fields.clear_run(self.current_product.run_id)
+        self.current_product = None
+        self.current_products = ()
+        self.provisional_run_id = None
+        self.provisional_product_id = None
+        self.late_binding_timeout_reported = False
+        self.participant_ids.clear()
+        self.last_lifecycle_timestamp_ms = None
+        self.tracking.clear_product()
+        self.signals.clear_product()
+
+    def _late_binding_config(self) -> Any | None:
+        product_id = self.config.lifecycle.product_id
+        if product_id is None or not product_id.late_binding.enabled:
+            return None
+        return product_id.late_binding
+
+    def _uses_late_binding(self) -> bool:
+        return self._late_binding_config() is not None
+
+    def _is_current_provisional(self) -> bool:
+        return bool(
+            self.current_product is not None
+            and self.provisional_run_id == self.current_product.run_id
+            and self.provisional_product_id == self.current_product.product_id
+        )
+
+    def _start_pending_after_reset(self) -> None:
+        if (
+            self.current_product is not None
+            or not self.pending_product_id
+            or self.pending_product_timestamp_ms is None
+            or self.tracking.position_reset_timestamp_ms is None
+        ):
+            return
+        product_id = self.pending_product_id
+        start_timestamp_ms = max(
+            self.pending_product_timestamp_ms, self.tracking.position_reset_timestamp_ms,
+        )
+        self._start_product(ProcessEvent(
+            EventType.PROCESS_START, start_timestamp_ms, product_id, source="position_reset",
+        ))
+
+    def _bind_current_product(self, product_id: str, timestamp_ms: int) -> None:
+        if not self._is_current_provisional() or self.current_product is None:
+            return
+        run_id = self.current_product.run_id
+        old_product_id = self.current_product.product_id
+        self.store.bind_product_id(
+            self.config.process_id, run_id, old_product_id, product_id,
+        )
+        self.product_fields.bind_product_id(run_id, old_product_id, product_id)
+        self.signals.consumption.bind_product_id(old_product_id, product_id)
+        for product in self.current_products:
+            if product.product_id == old_product_id:
+                product.product_id = product_id
+        self.current_product = self.current_products[0]
+        self.participant_ids.discard(old_product_id)
+        self.participant_ids.add(product_id)
+        if self.signals.aggregator.run_id == run_id:
+            self.signals.aggregator.product_id = product_id
+        if self.tracking.spatial_aggregator is not None and run_id in self.tracking.spatial_aggregator.products:
+            self.tracking.spatial_aggregator.bind_product_id(run_id, product_id)
+        self.provisional_run_id = None
+        self.provisional_product_id = None
+        self.late_binding_timeout_reported = False
+        self.awaiting_reconciliation = False
+        self.pending_product_id = None
+        self.pending_product_timestamp_ms = None
+        self.store.log_event(
+            timestamp_ms, self.config.process_id, "PRODUCT_ID_BOUND",
+            f"Bound provisional product {old_product_id} to {product_id}", product_id, run_id,
+        )
+        self.checkpointing.checkpoint(timestamp_ms)
+        log.info(
+            "Bound provisional product run_id=%s old_product_id=%s product_id=%s",
+            run_id, old_product_id, product_id,
+        )
+
+    def _bind_unresolved_run(self, product_id: str, timestamp_ms: int) -> bool:
+        if not self._uses_late_binding():
+            return False
+        unresolved = self.store.unresolved_runs(self.config.process_id)
+        if not unresolved:
+            return False
+        if len(unresolved) != 1:
+            self.store.log_event(
+                timestamp_ms, self.config.process_id, "PRODUCT_ID_BIND_REJECTED",
+                f"Cannot choose among {len(unresolved)} unresolved runs", product_id,
+            )
+            return True
+        run_id = unresolved[0]["run_id"]
+        products = self.store.products_for_run(self.config.process_id, run_id)
+        if len(products) != 1:
+            self.store.log_event(
+                timestamp_ms, self.config.process_id, "PRODUCT_ID_BIND_REJECTED",
+                "Late binding requires exactly one provisional product", product_id, run_id,
+            )
+            return True
+        old_product_id = products[0]["product_id"]
+        self.store.bind_product_id(
+            self.config.process_id, run_id, old_product_id, product_id,
+        )
+        self.store.log_event(
+            timestamp_ms, self.config.process_id, "PRODUCT_ID_BOUND",
+            f"Bound completed provisional product {old_product_id} to {product_id}",
+            product_id, run_id,
+        )
+        log.info(
+            "Bound completed provisional product run_id=%s old_product_id=%s product_id=%s",
+            run_id, old_product_id, product_id,
+        )
+        return True
+
+    def _check_late_binding_timeout(self, timestamp_ms: int) -> None:
+        late_binding = self._late_binding_config()
+        if (
+            late_binding is None or late_binding.timeout_s is None
+            or self.current_product is None or not self._is_current_provisional()
+            or self.late_binding_timeout_reported
+            or timestamp_ms < self.current_product.start_ts + int(late_binding.timeout_s * 1000)
+        ):
+            return
+        self.late_binding_timeout_reported = True
+        self.store.log_event(
+            timestamp_ms, self.config.process_id, "PRODUCT_ID_BIND_TIMEOUT",
+            "Provisional run is still waiting for a product ID",
+            self.current_product.product_id, self.current_product.run_id,
+        )
+        self.checkpointing.checkpoint(timestamp_ms)
+
+    def _evaluate_product_fields(
+        self, timestamp_ms: int, *, changed_fields: set[str] | None = None,
+        changed_signals: set[str] | None = None, force: bool = False,
+    ) -> None:
+        if not self.current_product:
+            return
+        position_m = self.tracking.position.position_m if self.tracking.position is not None else None
+        if self.tracking.transport is not None and self.tracking.spatial_aggregator is not None:
+            spatial_product = self.tracking.spatial_aggregator.products.get(self.current_product.run_id)
+            if spatial_product is not None:
+                position_m = max(
+                    0.0, self.tracking.transport.position_m - spatial_product.entry_coordinate_m,
+                )
+        errors = self.product_fields.evaluate(
+            self.current_products, self.signals.signal_state, timestamp_ms,
+            position_m,
+            changed_fields=changed_fields, changed_signals=changed_signals, force=force,
+        )
+        for product_id, error in errors:
+            self.store.log_event(
+                timestamp_ms, self.config.process_id, "PRODUCT_FIELD_CALCULATION_ERROR",
+                error[:500], product_id, self.current_product.run_id,
+            )
+
+    def set_service_state(self, state: ServiceState) -> None:
+        self.service_state = state
+
+    def _run_event(self, event: ProcessEvent) -> bool:
+        if not self.model_controller.explicit_run_boundaries:
+            return False
+        if event.event_type == EventType.PROCESS_START:
+            self._start_run(event)
+        elif event.event_type in {EventType.PROCESS_END, EventType.PROCESS_ABORT}:
+            self._end_run(event)
+        else:
+            return False
+        return True
+
+    def _start_run(self, event: ProcessEvent) -> None:
+        active_run = self.active_run_id
+        if active_run is not None:
+            self.store.log_event(
+                event.timestamp_ms, self.config.process_id, "PROCESS_START_REJECTED",
+                "A process run is already active", None, active_run,
+            )
+            return
+        run_id = self.run_id_factory(event.timestamp_ms)
+        try:
+            self.store.start_run(self.config.process_id, run_id, event.timestamp_ms)
+        except Exception as error:
+            self.store.log_event(
+                event.timestamp_ms, self.config.process_id, "PROCESS_START_REJECTED",
+                str(error)[:500], None, run_id,
+            )
+            return
+        self.active_run_id = run_id
+        self.active_start_ts = event.timestamp_ms
+        self.participant_ids.clear()
+        self.store.log_event(event.timestamp_ms, self.config.process_id, "PROCESS_START",
+                             "Process run started", None, run_id)
+        self.checkpointing.checkpoint(event.timestamp_ms)
+
+    def _end_run(self, event: ProcessEvent) -> None:
+        run_id = self.active_run_id
+        if run_id is None:
+            self.store.log_event(event.timestamp_ms, self.config.process_id, "PROCESS_END_IGNORED",
+                                 "No process run is active")
+            return
+        aborted = event.event_type == EventType.PROCESS_ABORT
+        for product in tuple(self.current_products):
+            self._exit_product(ProcessEvent(
+                EventType.PRODUCT_ABORT if aborted else EventType.PRODUCT_EXIT,
+                event.timestamp_ms, product.product_id, source=event.source,
+            ), product.product_id, aborted)
+        if aborted:
+            self.store.fail_process(self.config.process_id, run_id, ProductState.ABORTED,
+                                    event.timestamp_ms, "Process aborted")
+        else:
+            self.store.complete_run(self.config.process_id, run_id, event.timestamp_ms)
+        self.product_fields.clear_run(run_id)
+        self.active_run_id = None
+        self.active_start_ts = None
+        self.participant_ids.clear()
+        self.store.delete_checkpoint(self.config.process_id)
+        self.store.log_event(event.timestamp_ms, self.config.process_id, str(event.event_type),
+                             "Process run ended", None, run_id)
+
+    def reset(self) -> None:
+        self.spatial_contexts.clear()
+        self.model_controller = create_model_controller(self.config.process)
+        self.rules = LifecycleRuleEvaluator(self.config.lifecycle.rules if self.config.lifecycle.source != "python" else [])
+        self.awaiting_reconciliation = False
+        self.pending_product_id = None
+        self.pending_product_timestamp_ms = None
+        self.provisional_run_id = None
+        self.provisional_product_id = None
+        self.late_binding_timeout_reported = False
+
+    def restore(self, payload: dict[str, Any]) -> None:
+        lifecycle = payload.get("lifecycle", {})
+        has_active_product = "products" in payload
+        self.participant_ids = set(lifecycle.get("participant_ids", []))
+        self.last_lifecycle_timestamp_ms = lifecycle.get("last_lifecycle_timestamp_ms")
+        self.pending_product_id = lifecycle.get("pending_product_id")
+        self.pending_product_timestamp_ms = lifecycle.get("pending_product_timestamp_ms")
+        self.provisional_run_id = lifecycle.get("provisional_run_id")
+        self.provisional_product_id = lifecycle.get("provisional_product_id")
+        self.late_binding_timeout_reported = bool(
+            lifecycle.get("late_binding_timeout_reported", False)
+        )
+        self.active_run_id = payload.get("model", {}).get("run_id")
+        self.active_start_ts = payload.get("model", {}).get("start_ts")
+        self.spatial_contexts = {
+            run_id: tuple(
+                ProductContext(
+                    run_id=item["run_id"], product_id=item["product_id"],
+                    start_ts=int(item["start_ts"]),
+                    context=self.product_fields.restore_context(
+                        item.get("context", {}), int(payload["updated_at"]),
+                    ),
+                ) for item in items
+            ) for run_id, items in payload.get("spatial_contexts", {}).items()
+        }
+        if not has_active_product:
+            return
+        self.current_products = tuple(
+            ProductContext(
+                run_id=value["run_id"], product_id=value["product_id"],
+                start_ts=value["start_ts"],
+                context=self.product_fields.restore_context(
+                    value.get("context", {}), int(payload["updated_at"]),
+                ),
+            )
+            for value in payload["products"]
+        )
+        self.current_product = self.current_products[0]
+        if self.tracking.spatial_enabled:
+            self.spatial_contexts[self.current_product.run_id] = self.current_products
+
+    def checkpoint_flags(self) -> dict[str, Any]:
+        return {
+                "participant_ids": sorted(self.participant_ids),
+                "last_lifecycle_timestamp_ms": self.last_lifecycle_timestamp_ms,
+                "pending_product_id": self.pending_product_id,
+                "pending_product_timestamp_ms": self.pending_product_timestamp_ms,
+                "provisional_run_id": self.provisional_run_id,
+                "provisional_product_id": self.provisional_product_id,
+                "late_binding_timeout_reported": self.late_binding_timeout_reported,
+        }
+
+    def snapshot(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {"model": ({"run_id": self.active_run_id, "start_ts": self.active_start_ts}
+                                                   if self.config.process.model != "continuous" else {})}
+        if self.tracking.spatial_enabled:
+            payload["spatial_contexts"] = {
+                run_id: [
+                    {
+                        "run_id": product.run_id, "product_id": product.product_id,
+                        "start_ts": product.start_ts,
+                        "context": self.product_fields.checkpoint_context(product),
+                    } for product in products
+                ] for run_id, products in self.spatial_contexts.items()
+            }
+        if self.current_product:
+            payload.update({
+                "products": [
+                    {
+                        "run_id": product.run_id,
+                        "product_id": product.product_id,
+                        "start_ts": product.start_ts,
+                        "context": self.product_fields.checkpoint_context(product),
+                    }
+                    for product in self.current_products
+                ],
+            })
+        return payload
+
+    def release_origin(self) -> None:
+        self.current_product = None
+        self.current_products = ()
+        self.participant_ids.clear()
+        self.last_lifecycle_timestamp_ms = None
+
+    def set_pending_product(self, product_id: str | None, timestamp_ms: int | None) -> None:
+        self.pending_product_id = product_id
+        self.pending_product_timestamp_ms = timestamp_ms
+
+    def set_hooks(self, hooks: ProcessHooks) -> None:
+        self.hooks = hooks
+
+    def _python_lifecycle(
+        self, timestamp_ms: int, previous: Mapping[str, SignalValue], changed: set[str],
+    ) -> None:
+        process = None
+        run_id = self.current_product.run_id if self.current_product else self.active_run_id
+        if run_id is not None:
+            process = ProcessView(
+                run_id, self.active_start_ts if self.active_start_ts is not None else self.current_product.start_ts,
+                tuple(ProductView(p.run_id, p.product_id, p.start_ts, snapshot_signals(p.context))
+                      for p in self.current_products),
+            )
+        context = LifecycleContext(
+            timestamp_ms,
+            snapshot_signals(self.signals.signal_state, timestamp_ms, self.config.process.stale_after_ms,
+                             self.signals.derived_signals.stale_overrides, self.config.process.clock_skew_tolerance_ms),
+            snapshot_signals(previous, timestamp_ms, self.config.process.stale_after_ms,
+                             self.signals.derived_signals.stale_overrides, self.config.process.clock_skew_tolerance_ms),
+            frozenset(changed), process, self.awaiting_reconciliation,
+        )
+        assert self.lifecycle_policy is not None
+        events = self.lifecycle_policy(context)
+        if not isinstance(events, tuple) or any(
+            not isinstance(event, ProcessEvent) or not isinstance(event.event_type, EventType)
+            or event.timestamp_ms != timestamp_ms for event in events
+        ):
+            raise ValueError("lifecycle_policy must return a tuple of ProcessEvents at context.timestamp_ms")
+        for event in events:
+            current_run = self.current_product.run_id if self.current_product else self.active_run_id
+            if event.event_type in {EventType.PROCESS_END, EventType.PROCESS_ABORT} and current_run != run_id:
+                continue
+            if event.event_type in {EventType.PRODUCT_EXIT, EventType.PRODUCT_ABORT}:
+                if current_run != run_id:
+                    continue
+            self._event(replace(event, source="python"))
+
     def _begin_spatial_drain(self, timestamp_ms: int, reason: str) -> None:
         assert self.current_product is not None
-        assert self.spatial_aggregator is not None and self.transport is not None
+        assert self.tracking.spatial_aggregator is not None and self.tracking.transport is not None
         run_id = self.current_product.run_id
         self._prepare_process_end(timestamp_ms, reason)
         self._evaluate_product_fields(timestamp_ms, force=True)
-        material_length = self.spatial_aggregator.origin_exit(
-            run_id, timestamp_ms, self.transport.position_m,
+        material_length = self.tracking.spatial_aggregator.origin_exit(
+            run_id, timestamp_ms, self.tracking.transport.position_m,
         )
         self.store.mark_process_draining(
             self.config.process_id, run_id, timestamp_ms, material_length,
         )
         self.store.log_event(
             timestamp_ms, self.config.process_id, "PROCESS_DRAINING",
-            f"Position handoff recorded; {self.spatial_aggregator.line_length_m:.3f} m of line travel remaining",
+            f"Position handoff recorded; {self.tracking.spatial_aggregator.line_length_m:.3f} m of line travel remaining",
             None, run_id,
         )
         log.info("Process draining run_id=%s reason=%s", run_id, reason)
-        self.current_product = None
-        self.current_products = ()
-        self.participant_ids.clear()
-        self.last_lifecycle_timestamp_ms = None
-        if self.spatial_aggregator.is_drained(run_id, self.transport.position_m):
-            for record in self.spatial_aggregator.finalize(run_id):
+        self.release_origin()
+        if self.tracking.spatial_aggregator.is_drained(run_id, self.tracking.transport.position_m):
+            for record in self.tracking.spatial_aggregator.finalize(run_id):
                 self.store.persist_window(record)
             self._finish_spatial_run(run_id, timestamp_ms)
-        self.checkpoint(timestamp_ms)
+        self.checkpointing.checkpoint(timestamp_ms)
 
     def _finish_spatial_run(self, run_id: str, drained_ts: int) -> None:
-        assert self.spatial_aggregator is not None
-        product_state = self.spatial_aggregator.products.get(run_id)
+        assert self.tracking.spatial_aggregator is not None
+        product_state = self.tracking.spatial_aggregator.products.get(run_id)
         if product_state is None:
             return
         products = self.spatial_contexts.get(run_id, ())
@@ -686,83 +1300,13 @@ class LifecycleCoordinator:
         )
         log.info("Completed draining process run_id=%s", run_id)
         self.product_fields.clear_run(run_id)
-        self.spatial_aggregator.remove(run_id)
+        self.tracking.spatial_aggregator.remove(run_id)
         self.spatial_contexts.pop(run_id, None)
 
-    def _prepare_process_end(self, timestamp_ms: int, reason: str) -> None:
-        assert self.current_product is not None
-        event = ProcessEvent(
-            EventType.PROCESS_END, timestamp_ms, source=reason.lower(),
-        )
-        try:
-            preparation = self.hooks.before_process_end(
-                event, self._hook_process(), self.hook_services,
-            )
-            if preparation.snapshot is not None:
-                self._apply_snapshot(preparation.snapshot)
-            for product in self.current_products:
-                self.product_fields.assign(product, preparation.context, timestamp_ms)
-        except Exception as error:
-            message = f"Process end preparation failed: {error}"
-            self.store.log_event(
-                timestamp_ms, self.config.process_id, "PROCESS_END_HOOK_FAILED",
-                message[:500], self.current_product.product_id,
-                self.current_product.run_id,
-            )
-            log.warning(
-                "Continuing product completion run_id=%s product_id=%s: %s",
-                self.current_product.run_id, self.current_product.product_id, message,
-            )
-
-    def _abort_product(self, event: ProcessEvent) -> None:
-        if not self.current_product:
-            return
-        run_id = self.current_product.run_id
-        if self.spatial_enabled and self.spatial_aggregator is not None:
-            product = self.spatial_aggregator.products.get(run_id)
-            if product is not None and product.end_ts is None:
-                product.end_ts = event.timestamp_ms
-                product.material_length_m = max(
-                    0.0, (self.transport.position_m if self.transport else 0.0)
-                    - product.entry_coordinate_m,
-                )
-            for record in self.spatial_aggregator.finalize(run_id):
-                self.store.persist_window(record)
-        self.store.fail_process(
-            self.config.process_id, run_id, ProductState.ABORTED, event.timestamp_ms, "Lifecycle abort",
-        )
-        self.store.log_event(
-            event.timestamp_ms, self.config.process_id, "PROCESS_ABORT", "Process aborted", None, run_id,
-        )
-        log.warning("Aborted processing run run_id=%s", run_id)
-        if self.spatial_enabled and self.spatial_aggregator is not None:
-            if run_id in self.spatial_aggregator.products:
-                self.spatial_aggregator.remove(run_id)
-            self.spatial_contexts.pop(run_id, None)
-        self._clear_product()
-        self.checkpoint(event.timestamp_ms)
-
-    def _clear_product(self) -> None:
-        if self.current_product is not None:
-            self.product_fields.clear_run(self.current_product.run_id)
-        self.current_product = None
-        self.current_products = ()
-        self.provisional_run_id = None
-        self.provisional_product_id = None
-        self.late_binding_timeout_reported = False
-        self.participant_ids.clear()
-        self.last_lifecycle_timestamp_ms = None
-        if self.position is not None:
-            self.position.end_product()
-        self.aggregator.run_id = None
-        self.aggregator.product_id = None
-        self.aggregator.segment_active = False
-        self.pending_segment_signal_timestamp_ms = None
-        self.pending_segment_signal_value = None
-        self.segment_signal_initialized = False
-        self.last_segment_signal_value = None
-        self.pending_segment_reset_timestamp_ms = None
-        self.pending_segment_reset_value = None
-        self.segment_rebase_pending = False
-        self.product_rebase_pending = False
-        self.used_segment_numbers.clear()
+    def _persist_product(
+        self, product: ProductContext, parents: tuple[str, ...], timestamp_ms: int,
+    ) -> None:
+        if self.model_controller.genealogy:
+            self.store.start_product_with_relations(self.config.process_id, product, parents, timestamp_ms)
+        else:
+            self.store.start_product(self.config.process_id, product)

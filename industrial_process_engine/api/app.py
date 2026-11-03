@@ -39,7 +39,7 @@ def create_app(engine: ProcessEngine) -> FastAPI:
         inputs_ok = engine.inputs_ready and not engine.waiting_for_initial_inputs
         is_ready = (
             sqlite_ok and inputs_ok
-            and engine.processor.service_state not in {ServiceState.STARTING, ServiceState.ERROR}
+            and engine.processor.service_state in {ServiceState.RUNNING, ServiceState.PAUSED}
         )
         if not is_ready:
             response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE

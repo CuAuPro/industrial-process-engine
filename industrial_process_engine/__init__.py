@@ -1,3 +1,4 @@
+from industrial_process_engine.lifecycle import LifecycleContext, LifecyclePolicy, SignalSnapshot, ProcessView, ProductView
 from industrial_process_engine.api.app import create_app
 from industrial_process_engine.config import AppConfig, load_config
 from industrial_process_engine.domain import (
@@ -28,6 +29,7 @@ from industrial_process_engine.semantic import (
 __version__ = "0.1.0"
 
 __all__ = [
+    "LifecycleContext", "LifecyclePolicy", "SignalSnapshot", "ProcessView", "ProductView",
     "AppConfig", "ConsumptionMetric", "ConsumptionMetricRegistry", "DerivedSignal",
     "DerivedSignalRegistry", "DerivedSignalResult", "EventType",
     "HookServices", "LifecycleSnapshot", "MeasurementUnit", "ProcessHooks",

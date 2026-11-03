@@ -11,6 +11,7 @@ from industrial_process_engine.config import (
     PRODUCT_DATA_COLUMNS, SignalType, validate_aggregate,
 )
 from industrial_process_engine.domain import SignalUpdate, SignalValue
+from industrial_process_engine.freshness import signal_is_valid
 from industrial_process_engine.semantic import MeasurementMetadata
 from industrial_process_engine.input.conversion import coerce_signal_value
 
@@ -116,10 +117,7 @@ class _FreshInputs(Mapping[str, SignalValue]):
     def __getitem__(self, name):
         value = self.state[name]
         timeout = self.overrides.get(name, self.default_timeout)
-        if (not value.quality or value.value is None
-                or value.timestamp_ms > self.timestamp_ms + self.clock_skew_tolerance_ms
-                or isinstance(value.value, float) and not math.isfinite(value.value)
-                or timeout is not None and self.timestamp_ms - value.timestamp_ms > timeout):
+        if not signal_is_valid(value, self.timestamp_ms, timeout, self.clock_skew_tolerance_ms):
             self.invalid = True
             return SignalValue(None, False, value.timestamp_ms)
         return value

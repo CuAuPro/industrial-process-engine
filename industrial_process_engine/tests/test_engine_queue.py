@@ -147,3 +147,87 @@ def test_disconnected_input_does_not_block_signals_or_control(config_factory, mo
     finally:
         monkeypatch.setattr(ProcessEngine, 'inputs_ready', property(lambda self: True))
         engine.graceful_shutdown()
+
+
+def test_startup_retries_only_its_sources_and_live_lifecycle_wins(config_factory, monkeypatch):
+    from types import SimpleNamespace
+    from industrial_process_engine import ProcessHooks
+    import industrial_process_engine.engine as engine_module
+    attempts = []
+    class Hooks(ProcessHooks):
+        startup_sources = frozenset({'opcua'})
+        def on_startup(self, services):
+            attempts.append(True)
+            if len(attempts) == 1:
+                raise OSError('temporary read failure')
+            return None
+    engine = ProcessEngine(config_factory(), sqlite_path=config_factory.sqlite_path, hooks=Hooks())
+    engine.store.initialize()
+    engine.processor.start()
+    engine.opcua = SimpleNamespace(connected=False)
+    clock = [100.0]
+    monkeypatch.setattr(engine_module.time, 'monotonic', lambda: clock[0])
+    engine._try_startup()
+    assert attempts == []
+    engine.opcua.connected = True
+    engine._try_startup()
+    assert len(attempts) == 1 and not engine._startup_hook_called
+    clock[0] = 104.99
+    engine._try_startup()
+    assert len(attempts) == 1
+    clock[0] = 105.0
+    engine._try_startup()
+    assert len(attempts) == 2 and engine._startup_hook_called
+
+
+def test_delayed_startup_does_not_reopen_or_end_confirmed_product(config_factory):
+    from industrial_process_engine import ProcessHooks, ProcessEvent, EventType
+    class Hooks(ProcessHooks):
+        startup_sources = frozenset({'opcua'})
+        def on_startup(self, services):
+            raise AssertionError('A superseded fallback must not run')
+    engine = ProcessEngine(config_factory(), sqlite_path=config_factory.sqlite_path, hooks=Hooks())
+    engine.store.initialize()
+    engine.processor.start()
+    engine.processor.handle(ProcessEvent(EventType.PROCESS_START, 1000, 'LIVE'))
+    run_id = engine.processor.current_product.run_id
+    engine._try_startup()
+    assert engine._startup_hook_called
+    assert engine.processor.current_product.run_id == run_id
+    engine.processor.handle(ProcessEvent(EventType.PROCESS_END, 2000, 'LIVE'))
+    engine._try_startup()
+    assert engine.processor.current_product is None
+
+
+@pytest.mark.parametrize('required', [True, False])
+def test_required_source_affects_readiness_but_not_source_status(config_factory, required):
+    from types import SimpleNamespace
+    from fastapi.testclient import TestClient
+    from industrial_process_engine import create_app
+    config = config_factory(opcua={'enabled': True, 'required_for_readiness': required})
+    engine = ProcessEngine(config, sqlite_path=config_factory.sqlite_path)
+    engine.store.initialize()
+    engine.processor.start()
+    engine.opcua = SimpleNamespace(connected=False, connection_status='DISCONNECTED', last_error='offline')
+    # Readiness uses current required connections; initial-input state does not gate the worker.
+    if engine.inputs_ready:
+        engine._inputs_initialized.set()
+    response = TestClient(create_app(engine)).get('/health/ready')
+    assert response.status_code == (503 if required else 200)
+    assert engine.datasource_status()['opcua']['connected'] is False
+    assert engine.datasource_status()['opcua']['required_for_readiness'] is required
+
+
+def test_rejected_lifecycle_event_does_not_cancel_pending_startup(config_factory):
+    from industrial_process_engine import ProcessHooks, ProcessEvent, EventType
+    calls = []
+    class Hooks(ProcessHooks):
+        def on_startup(self, services):
+            calls.append(True)
+            return None
+    engine = ProcessEngine(config_factory(), sqlite_path=config_factory.sqlite_path, hooks=Hooks())
+    engine.store.initialize()
+    engine.processor.start()
+    engine.processor.handle(ProcessEvent(EventType.PRODUCT_ENTER, 1000, ''))
+    engine._try_startup()
+    assert calls == [True]

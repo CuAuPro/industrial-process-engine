@@ -100,6 +100,7 @@ def test_cycle_single_rejects_a_second_active_product(config_factory, tmp_path, 
     processor.handle(ProcessEvent(EventType.PRODUCT_ENTER, 1_000, "A"))
     processor.handle(ProcessEvent(EventType.PRODUCT_ENTER, 1_100, "B"))
     assert [product.product_id for product in processor.current_products] == ["A"]
+    assert store.load_checkpoint(config.process_id)["model"] == {"run_id": None, "start_ts": None}
 
 
 def test_process_end_cycle_owns_run_boundary(config_factory, tmp_path, monkeypatch):
@@ -147,7 +148,7 @@ def test_process_end_cycle_restores_an_empty_active_run(config_factory, tmp_path
 
     restored = ProcessProcessor(config, store, run_id_factory=lambda timestamp: f"R-{timestamp}")
     restored.start()
-    assert restored.model_controller.active_run_id == "R-1000"
+    assert restored.lifecycle.active_run_id == "R-1000"
     assert restored.status(False, False)["current_run"]["products"] == []
 
     restored.handle(ProcessEvent(EventType.PRODUCT_ENTER, 1_100, "AFTER-RESTART"))
@@ -174,7 +175,7 @@ def test_duplicate_explicit_start_preserves_active_run_and_checkpoint(config_fac
     product = processor.current_product
     checkpoint = store.load_checkpoint(config.process_id)
     processor.handle(ProcessEvent(EventType.PROCESS_START, 1200))
-    assert processor.model_controller.active_run_id == 'R-1000'
+    assert processor.lifecycle.active_run_id == 'R-1000'
     assert processor.current_product is product
     assert store.load_checkpoint(config.process_id) == checkpoint
     assert store.get_process(config.process_id, 'R-1000')['state'] == 'ACTIVE'
@@ -201,6 +202,6 @@ def test_failed_start_does_not_publish_active_run(config_factory, tmp_path, monk
         raise OSError('disk unavailable')
     monkeypatch.setattr(store, 'start_run', fail)
     processor.handle(ProcessEvent(EventType.PROCESS_START, 1000))
-    assert processor.model_controller.active_run_id is None
+    assert processor.lifecycle.active_run_id is None
     assert processor.current_products == ()
     assert store.load_checkpoint(config.process_id) is None

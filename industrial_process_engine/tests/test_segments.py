@@ -254,7 +254,7 @@ def test_process_completion_closes_final_segment_and_saves_partial_once(config_f
         def after_segment_end(self, process, segment_no, timestamp_ms):
             notifications.append((segment_no, timestamp_ms))
 
-    processor.hooks = Hooks()
+    processor.lifecycle.set_hooks(Hooks())
     start_product(processor)
     run_id = processor.current_product.run_id
     processor.handle(update("position", 150, 4))

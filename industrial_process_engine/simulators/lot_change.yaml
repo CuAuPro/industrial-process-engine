@@ -1,0 +1,16 @@
+service:
+  name: lot_replay
+  title: Lot replay
+  description: Broker-free comparison of lifecycle composition
+  version: 0.1.0
+process: {id: LOT_REPLAY, model: continuous}
+mqtt: {enabled: false, payload_format: value_array}
+opcua: {enabled: false}
+questdb: {enabled: false}
+mappings:
+  - {source: mqtt, topic: line, id: lot, name: lot, type: string}
+lifecycle:
+  source: explicit
+  product_id: {signal: lot, on_change: PROCESS_START, on_clear: PROCESS_END}
+streams:
+  product_data: {enabled: false}

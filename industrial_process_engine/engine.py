@@ -23,6 +23,7 @@ from industrial_process_engine.storage.sqlite import SQLiteStore
 from industrial_process_engine.sync.worker import SyncWorker
 from industrial_process_engine.processing.product_fields import ProductFieldEngine
 from industrial_process_engine.hooks import ProcessHooks
+from industrial_process_engine.lifecycle import LifecyclePolicy
 from industrial_process_engine.processing.derived_signals import DerivedSignal, DerivedSignalEngine
 from industrial_process_engine.processing.product_fields import ProductField, ProductInputField
 from industrial_process_engine.processing.product_fields import ProductManagedField
@@ -53,7 +54,10 @@ class ProcessEngine:
         derived_signals: Mapping[str, DerivedSignal] | None = None,
         product_fields: Mapping[str, ProductField] | None = None,
         consumption_metrics: Mapping[str, ConsumptionMetric] | None = None,
+        lifecycle_policy: LifecyclePolicy | None = None,
     ) -> None:
+        if config.lifecycle.source == "python" and not callable(lifecycle_policy):
+            raise ValueError("lifecycle.source: python requires a lifecycle_policy function")
         self.config = config
         self.hooks = hooks or ProcessHooks()
         self._service_started_ts = time.time_ns() // 1_000_000
@@ -114,7 +118,7 @@ class ProcessEngine:
         self.processor = ProcessProcessor(
             config, self.store, derived_signals=derived_signals, product_fields=merged_fields,
             consumption_metrics=consumption_metrics,
-            opcua_client=self.opcua, hooks=self.hooks,
+            opcua_client=self.opcua, hooks=self.hooks, lifecycle_policy=lifecycle_policy,
         )
         self.sink = QuestDBSink(
             config.questdb, product_schema, summary_schema, process_time_schema,
@@ -200,7 +204,7 @@ class ProcessEngine:
                 for product in self.processor.spatial_aggregator.products.values()
             )
         processing = bool(
-            products or self.processor.model_controller.active_run_id is not None
+            products or self.processor.lifecycle.active_run_id is not None
         )
         try:
             snapshot = self.snapshot()
@@ -330,7 +334,10 @@ class ProcessEngine:
                 self._publish_operational()
             if self.inputs_ready:
                 self._inputs_initialized.set()
-            self._try_startup()
+            try:
+                self._try_startup()
+            except Exception as error:
+                self._processing_error(error)
             boundary_ms = self.processor.next_time_boundary_ms()
             now_ms = time.time_ns() // 1_000_000
             now_monotonic = time.monotonic()
@@ -394,10 +401,10 @@ class ProcessEngine:
                     elif isinstance(item, PresenceUpdate):
                         self.operational.observe_presence(item)
                     else:
+                        self.processor.handle(item)
                         startup = self._complete_pending_startup(item)
                         if startup is not None:
                             self.processor.handle(startup)
-                        self.processor.handle(item)
                 except Exception as error:
                     self._processing_error(error)
                 self.state_updated_ts = time.time_ns() // 1_000_000
@@ -407,7 +414,8 @@ class ProcessEngine:
                     self.queue.task_done()
 
     def _try_startup(self) -> None:
-        if self._startup_hook_called or time.monotonic() < self._next_startup_at:
+        if (self._startup_hook_called or self.processor.service_state != ServiceState.RUNNING
+                or time.monotonic() < self._next_startup_at):
             return
         # Ordinary lifecycle evidence supersedes a delayed fallback, even after a clear.
         if self.processor.lifecycle_revision != self._startup_lifecycle_revision:
@@ -510,7 +518,7 @@ class ProcessEngine:
                 raise StorageResetRejected("Service must be PAUSED before resetting local storage")
             if self.processor.current_product is not None:
                 raise StorageResetRejected("Cannot reset local storage while a processing run is active")
-            if self.processor.model_controller.active_run_id is not None:
+            if self.processor.lifecycle.active_run_id is not None:
                 raise StorageResetRejected(
                     "Cannot reset local storage while a process run is active"
                 )
