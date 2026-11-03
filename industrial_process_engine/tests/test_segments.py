@@ -218,7 +218,7 @@ def test_pending_segment_transition_survives_restart(config_factory):
     recovered = ProcessProcessor(config, store)
     recovered.start()
     recovered.handle(update("product_id", "COIL", 6))
-    assert recovered.awaiting_live_confirmation is False
+    assert recovered.lifecycle._recovery_pending is False
     recovered.handle(update("position", 0.0, 7))
 
     assert recovered.aggregator.segment_no == 2

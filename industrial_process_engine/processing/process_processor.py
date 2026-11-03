@@ -142,10 +142,6 @@ class ProcessProcessor:
         return self.lifecycle.restart_requested
 
     @property
-    def awaiting_live_confirmation(self):
-        return self.lifecycle.awaiting_live_confirmation
-
-    @property
     def pending_product_id(self):
         return self.lifecycle.pending_product_id
 
@@ -245,7 +241,7 @@ class ProcessProcessor:
         self.tracking._advance_spatial_drains(batch.timestamp_ms, accepted)
         reset_update: SignalUpdate | None = None
         reset_candidate = self.tracking._direct_reset_update(accepted, prior_values)
-        if reset_candidate is not None and not self.lifecycle.awaiting_live_confirmation:
+        if reset_candidate is not None and not self.lifecycle._recovery_pending:
             reset_update, initial_baseline = reset_candidate
         if self.tracking.spatial_enabled:
             assert self.tracking.transport is not None
@@ -258,15 +254,15 @@ class ProcessProcessor:
             )
             if movement:
                 self.tracking._apply_spatial_movement(movement)
-            if reset_candidate is not None and not self.lifecycle.awaiting_live_confirmation:
+            if reset_candidate is not None and not self.lifecycle._recovery_pending:
                 if self.tracking._uses_segment_reset():
                     self.tracking._register_segment_reset(reset_update, initial_baseline)
                 else:
                     self.tracking._register_position_reset(reset_update.timestamp_ms, initial_baseline)
-        elif self.config.aggregation.mode == "time" and not self.lifecycle.awaiting_live_confirmation:
+        elif self.config.aggregation.mode == "time" and not self.lifecycle._recovery_pending:
             self.signals._advance_time(batch.timestamp_ms)
         elif self.tracking.position is not None:
-            if reset_candidate is not None and not self.lifecycle.awaiting_live_confirmation:
+            if reset_candidate is not None and not self.lifecycle._recovery_pending:
                 if self.tracking._uses_segment_reset():
                     self.tracking._register_segment_reset(reset_update, initial_baseline)
                 else:
@@ -274,7 +270,7 @@ class ProcessProcessor:
             for update in accepted:
                 if not update.quality:
                     self.tracking.position.invalidate(update.name)
-                if update.quality and not self.lifecycle.awaiting_live_confirmation:
+                if update.quality and not self.lifecycle._recovery_pending:
                     if reset_update is update and self.lifecycle._is_current_provisional():
                         self.tracking.position.start_segment(update.timestamp_ms, float(update.value))
                         continue
@@ -331,7 +327,7 @@ class ProcessProcessor:
             prior = prior_values[update.name]
             level = bool(update.value)
             changed = prior is None or not prior.quality or bool(prior.value) != level
-            if changed or self.lifecycle.awaiting_live_confirmation:
+            if changed or self.lifecycle._recovery_pending:
                 event_type = mapping.true_event if level else mapping.false_event
                 if event_type:
                     mapped_events.append(ProcessEvent(event_type, update.timestamp_ms, source="explicit"))
@@ -378,7 +374,7 @@ class ProcessProcessor:
                     self.lifecycle._start_pending_after_reset()
                 self.checkpointing.checkpoint(product_update.timestamp_ms)
             elif (
-                self.lifecycle.awaiting_live_confirmation and self.lifecycle.current_product and current_id
+                self.lifecycle._recovery_pending and self.lifecycle.current_product and current_id
                 and current_id == self.lifecycle.current_product.product_id
             ):
                 self.lifecycle._event(ProcessEvent(
@@ -402,7 +398,7 @@ class ProcessProcessor:
                 self.checkpointing.checkpoint(product_update.timestamp_ms)
             else:
                 reconcile_start = (
-                    current_id and self.lifecycle.awaiting_live_confirmation
+                    current_id and self.lifecycle._recovery_pending
                     and product_id.on_change == EventType.PROCESS_START
                 )
                 if (changed or reconcile_start) and product_id.on_change is not None:
@@ -435,8 +431,8 @@ class ProcessProcessor:
                     continue
                 self.lifecycle._event(event)
         if self.lifecycle.lifecycle_policy is not None:
-            self.lifecycle._python_lifecycle(batch.timestamp_ms, previous_signal_state, changed_signals)
-        if self.tracking._uses_segment_reset() and not self.lifecycle.awaiting_live_confirmation:
+            self.lifecycle._script_lifecycle(batch.timestamp_ms, previous_signal_state, changed_signals)
+        if self.tracking._uses_segment_reset() and not self.lifecycle._recovery_pending:
             segment_update = next(
                 (
                     update for update in accepted

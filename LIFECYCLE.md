@@ -1,14 +1,14 @@
 # Lifecycle composition and production boundaries
 
 Use YAML for simple mappings, product-ID changes and short conditions. Use a
-Python policy when ordering, several conditions or special cases define the
+lifecycle script when ordering, several conditions or special cases define the
 production boundary. Both paths use IPE's lifecycle validation, SQLite writes,
 tracking, aggregation and checkpoint recovery.
 
 | Composition | Configuration | Application registration |
 |---|---|---|
 | YAML | `lifecycle.source: explicit`, `derived` or `both`; mappings, `product_id.on_change`/`on_clear`, short `rules` | `ProcessEngine(load_config("config/settings.yaml"))` |
-| Python | Retain mappings and product-ID binding; no Python selector in YAML | `ProcessEngine(config, lifecycle_policy=policy)` |
+| Script | Retain mappings and product-ID binding; selected by function registration | `ProcessEngine(config, lifecycle_policy=policy)` |
 
 Supplying `lifecycle_policy` selects application rules and suppresses YAML rules, automatic product-ID
 change/clear events and boolean mapping edges. Direct REST/API events and MQTT
@@ -24,7 +24,7 @@ engine = ProcessEngine(config, lifecycle_policy=lot_policy)
 ```
 
 The broker-free [lot example](industrial_process_engine/simulators/lot_change.py)
-contains a complete typed policy, direct Python construction of `AppConfig`, and
+contains a complete typed policy, direct script construction of `AppConfig`, and
 its [equivalent YAML configuration](industrial_process_engine/simulators/lot_change.yaml).
 Run the same replay through both compositions:
 
@@ -44,8 +44,7 @@ def policy(context: LifecycleContext) -> tuple[ProcessEvent, ...]:
 ```
 
 `LifecycleContext` supplies `timestamp_ms`, `signals`, `previous_signals`,
-`changed_signals`, `process` and `awaiting_live_confirmation`. The last flag means
-a saved product is waiting for a fresh live identity after restart. `process` is absent
+`changed_signals` and `process`. `process` is absent
 when idle; otherwise it contains run ID/start and products with their captured
 context. Signal and product-field snapshots have `value`, `quality` and
 `timestamp_ms`. Containers and snapshot records are immutable and detached.
@@ -53,6 +52,11 @@ IPE prepares signal quality using the shared bad/missing/nonfinite-value,
 source-clock tolerance and per-signal/default freshness rules. A missing signal
 is absent; a stale or invalid observation retains its value but has false quality.
 An application must check quality before interpreting an empty ID as a clear.
+
+Restart handling stays inside IPE. When the configured product-ID signal supplies
+a fresh, good identity matching the saved product, IPE resumes that run. A bad or
+missing reading cannot confirm it. The script handles only ordinary production
+boundaries; it does not receive or manage a recovery flag.
 
 IPE invokes the policy after accepting input signals and evaluating derived
 signals, before segment transitions. It validates the **whole tuple** for event

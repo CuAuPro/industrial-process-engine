@@ -81,13 +81,13 @@ def test_multi_product_process_is_restored_and_reconciled_as_one_run(config_fact
 
     recovered = ProcessProcessor(config, store, hooks=ThreeProductHooks(), product_fields=product_fields)
     recovered.start()
-    assert recovered.awaiting_live_confirmation is True
+    assert recovered.lifecycle._recovery_pending is True
     assert {product.product_id for product in recovered.current_products} == {
         "P001", "P002", "P003",
     }
 
     recovered.handle(ProcessEvent(EventType.PROCESS_START, 2))
 
-    assert recovered.awaiting_live_confirmation is False
+    assert recovered.lifecycle._recovery_pending is False
     assert recovered.current_product.run_id == run_id
     assert len(store.products_for_run("TEST_LINE", run_id)) == 3

@@ -33,7 +33,7 @@ def batch(timestamp, product="A", quality=True):
     )
 
 
-def test_python_policy_receives_immutable_fresh_snapshots_and_suppresses_yaml(
+def test_script_policy_receives_immutable_fresh_snapshots_and_suppresses_yaml(
     config_factory,
 ):
     seen = []
@@ -95,6 +95,8 @@ def test_old_run_completion_cannot_close_replacement_in_same_result(config_facto
     engine = runtime(config_factory, policy)
     engine.processor.handle(batch(1000))
     first = engine.processor.current_product.run_id
+    starts = [e for e in engine.store.list_events() if e['event_type'] == 'PROCESS_START']
+    assert starts and all('script' in e['message'] for e in starts)
     engine.processor.handle(batch(2000, "B"))
     assert engine.processor.current_product.product_id == "B"
     assert engine.processor.current_product.run_id != first
@@ -110,14 +112,14 @@ def test_policy_must_be_callable(config_factory):
         )
 
 
-def test_broker_free_yaml_and_python_lot_replay_are_equivalent():
+def test_broker_free_yaml_and_script_lot_replay_are_equivalent():
     from industrial_process_engine.simulators.lot_change import main
 
     main()
 
 
 @pytest.mark.parametrize('model', ['cycle', 'transformation'])
-def test_python_explicit_runs_accept_api_and_mqtt_product_events(config_factory, model):
+def test_script_explicit_runs_accept_api_and_mqtt_product_events(config_factory, model):
     import json
     raw = config_factory().model_dump()
     raw['process'] = {'id': 'TEST_LINE', 'model': model}

@@ -1,4 +1,4 @@
-"""Same lot replay with YAML transitions and a Python lifecycle policy.
+"""Same lot replay with YAML transitions and a lifecycle script.
 
 Run: python -m industrial_process_engine.simulators.lot_change
 No broker, OPC UA server, or historian is used.
@@ -29,20 +29,20 @@ def lot_policy(context: LifecycleContext) -> tuple[ProcessEvent, ...]:
     lot = str(signal.value).strip()
     lot = lot if lot and lot != "0" else None
     active = context.process.products[0].product_id if context.process and context.process.products else None
-    if lot == active and not context.awaiting_live_confirmation:
+    if lot == active:
         return ()
     event = EventType.PROCESS_START if lot else EventType.PROCESS_END
     return (ProcessEvent(event, context.timestamp_ms, lot),)
 
 
-def python_config() -> AppConfig:
-    """Direct Python composition; no expressions or module loading from YAML."""
+def script_config() -> AppConfig:
+    """Direct script composition; no expressions or module loading from YAML."""
     return AppConfig.model_validate(
         {
             "service": {
                 "name": "lot_replay",
                 "title": "Lot replay",
-                "description": "Python composition",
+                "description": "Script composition",
                 "version": "0.1.0",
             },
             "process": {"id": "LOT_REPLAY", "model": "continuous"},
@@ -101,14 +101,14 @@ def main():
             load_config(Path(__file__).with_suffix(".yaml")),
             str(Path(directory) / "yaml.db"),
         )
-        python = replay(python_config(), str(Path(directory) / "python.db"), lot_policy)
+        script = replay(script_config(), str(Path(directory) / "script.db"), lot_policy)
         assert (
             yaml
-            == python
+            == script
             == [("start", "A"), ("end", "A"), ("start", "B"), ("end", "B")]
         )
         print("YAML:", yaml)
-        print("Python:", python)
+        print("Script:", script)
 
 
 if __name__ == "__main__":

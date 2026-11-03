@@ -89,7 +89,7 @@ conditions use illustrative limits, not production alarm limits.
 
 See the [five-example model and limitation table](../../LIFECYCLE.md#production-model-choice-and-limits)
 for boundaries, measurement ownership, restart and application responsibilities.
-For a broker-free comparison of YAML and Python lot rules, run:
+For a broker-free comparison of YAML and script lot rules, run:
 
 ```sh
 python -m industrial_process_engine.simulators.lot_change

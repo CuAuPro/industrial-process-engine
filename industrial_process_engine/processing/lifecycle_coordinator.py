@@ -64,7 +64,7 @@ class LifecycleCoordinator:
         self.hook_services = HookServices(opcua=opcua_client)
         self.rules = LifecycleRuleEvaluator(config.lifecycle.rules if lifecycle_policy is None else [])
         self.restart_requested = False
-        self.awaiting_live_confirmation = False
+        self._recovery_pending = False
         self.pending_product_id: str | None = None
         self.pending_product_timestamp_ms: int | None = None
         self.provisional_run_id: str | None = None
@@ -88,7 +88,7 @@ class LifecycleCoordinator:
                     self._now(), changed_fields=changed,
                     changed_signals=set(self.signals.signal_state), force=True,
                 )
-                self.awaiting_live_confirmation = True
+                self._recovery_pending = True
                 self.store.log_event(
                     self._now(), self.config.process_id, "RECOVERY", "Restored active product checkpoint",
                     self.current_product.product_id, self.current_product.run_id,
@@ -111,10 +111,10 @@ class LifecycleCoordinator:
         self.store.log_event(self._now(), self.config.process_id, "SERVICE_START", "Service processing started")
 
     def _event(self, event: ProcessEvent, snapshot: SignalBatch | None = None) -> None:
-        before = (self.current_product, self.active_run_id, self.awaiting_live_confirmation,
+        before = (self.current_product, self.active_run_id, self._recovery_pending,
                   self.last_lifecycle_timestamp_ms)
         self._apply_event(event, snapshot)
-        after = (self.current_product, self.active_run_id, self.awaiting_live_confirmation,
+        after = (self.current_product, self.active_run_id, self._recovery_pending,
                  self.last_lifecycle_timestamp_ms)
         if event.source != "startup" and before != after:
             self.lifecycle_revision += 1
@@ -144,9 +144,9 @@ class LifecycleCoordinator:
         self.signals._advance_consumption(event.timestamp_ms, str(event.event_type))
         self.tracking._advance_spatial_drains(event.timestamp_ms)
         self.tracking._advance_spatial_to(event.timestamp_ms)
-        if self.config.aggregation.mode == "time" and not self.awaiting_live_confirmation:
+        if self.config.aggregation.mode == "time" and not self._recovery_pending:
             self.signals._advance_time(event.timestamp_ms)
-        if self.awaiting_live_confirmation and self.current_product:
+        if self._recovery_pending and self.current_product:
             if event.event_type == EventType.PROCESS_END:
                 product_id = self.current_product.product_id
                 run_id = self.current_product.run_id
@@ -162,24 +162,14 @@ class LifecycleCoordinator:
                 self.tracking.discard_run(run_id)
                 self.spatial_contexts.pop(run_id, None)
                 self._clear_product()
-                self.awaiting_live_confirmation = False
+                self._recovery_pending = False
                 self.checkpointing.checkpoint(event.timestamp_ms)
                 return
             if event.event_type == EventType.PROCESS_START:
                 live_product_id = event.product_id or self._product_id()
                 active_ids = {product.product_id for product in self.current_products}
                 if live_product_id in active_ids:
-                    self.awaiting_live_confirmation = False
-                    self.tracking._reconcile(event.timestamp_ms)
-                    self.store.log_event(
-                        event.timestamp_ms, self.config.process_id, "RECOVERY",
-                        "Live product matches checkpoint", live_product_id,
-                        self.current_product.run_id,
-                    )
-                    log.info(
-                        "Recovered active run run_id=%s product_id=%s",
-                        self.current_product.run_id, live_product_id,
-                    )
+                    self._confirm_restored_product(live_product_id, event.timestamp_ms)
                     return
                 if live_product_id is None and self.config.lifecycle.product_id is None:
                     try:
@@ -203,7 +193,7 @@ class LifecycleCoordinator:
                             self.product_fields.assign(
                                 product, preparation.context, event.timestamp_ms,
                             )
-                        self.awaiting_live_confirmation = False
+                        self._recovery_pending = False
                         self.tracking._reconcile(event.timestamp_ms)
                         self.store.log_event(
                             event.timestamp_ms, self.config.process_id, "RECOVERY",
@@ -215,10 +205,10 @@ class LifecycleCoordinator:
                             self.current_product.run_id, sorted(active_ids),
                         )
                         return
-                    self.awaiting_live_confirmation = False
+                    self._recovery_pending = False
                     self._start_product(event, snapshot, preparation)
                     return
-                self.awaiting_live_confirmation = False
+                self._recovery_pending = False
                 if self.config.aggregation.mode == "time":
                     self.signals._advance_time(event.timestamp_ms, {})
         if event.event_type == EventType.PROCESS_START:
@@ -960,7 +950,7 @@ class LifecycleCoordinator:
         self.provisional_run_id = None
         self.provisional_product_id = None
         self.late_binding_timeout_reported = False
-        self.awaiting_live_confirmation = False
+        self._recovery_pending = False
         self.pending_product_id = None
         self.pending_product_timestamp_ms = None
         self.store.log_event(
@@ -1116,7 +1106,7 @@ class LifecycleCoordinator:
         self.spatial_contexts.clear()
         self.model_controller = create_model_controller(self.config.process)
         self.rules = LifecycleRuleEvaluator(self.config.lifecycle.rules if self.lifecycle_policy is None else [])
-        self.awaiting_live_confirmation = False
+        self._recovery_pending = False
         self.pending_product_id = None
         self.pending_product_timestamp_ms = None
         self.provisional_run_id = None
@@ -1215,7 +1205,7 @@ class LifecycleCoordinator:
     def set_hooks(self, hooks: ProcessHooks) -> None:
         self.hooks = hooks
 
-    def _python_lifecycle(
+    def _script_lifecycle(
         self, timestamp_ms: int, previous: Mapping[str, SignalValue], changed: set[str],
     ) -> None:
         process = None
@@ -1232,7 +1222,7 @@ class LifecycleCoordinator:
                              self.signals.derived_signals.stale_overrides, self.config.process.clock_skew_tolerance_ms),
             snapshot_signals(previous, timestamp_ms, self.config.process.stale_after_ms,
                              self.signals.derived_signals.stale_overrides, self.config.process.clock_skew_tolerance_ms),
-            frozenset(changed), process, self.awaiting_live_confirmation,
+            frozenset(changed), process,
         )
         assert self.lifecycle_policy is not None
         events = self.lifecycle_policy(context)
@@ -1241,6 +1231,14 @@ class LifecycleCoordinator:
             or event.timestamp_ms != timestamp_ms for event in events
         ):
             raise ValueError("lifecycle_policy must return a tuple of ProcessEvents at context.timestamp_ms")
+        # Recovery is an engine responsibility; scripts need only production rules.
+        binding = self.config.lifecycle.product_id
+        if self._recovery_pending and binding is not None and binding.signal in changed:
+            live = context.signals.get(binding.signal)
+            product_id = self._normalized_product_id(live)
+            if product_id is not None and any(p.product_id == product_id for p in self.current_products):
+                self._confirm_restored_product(product_id, timestamp_ms)
+                self.lifecycle_revision += 1
         for event in events:
             current_run = self.current_product.run_id if self.current_product else self.active_run_id
             if event.event_type in {EventType.PROCESS_END, EventType.PROCESS_ABORT} and current_run != run_id:
@@ -1248,7 +1246,7 @@ class LifecycleCoordinator:
             if event.event_type in {EventType.PRODUCT_EXIT, EventType.PRODUCT_ABORT}:
                 if current_run != run_id:
                     continue
-            self._event(replace(event, source="python"))
+            self._event(replace(event, source="script"))
 
     def _begin_spatial_drain(self, timestamp_ms: int, reason: str) -> None:
         assert self.current_product is not None
@@ -1313,3 +1311,16 @@ class LifecycleCoordinator:
             self.store.start_product_with_relations(self.config.process_id, product, parents, timestamp_ms)
         else:
             self.store.start_product(self.config.process_id, product)
+
+    def _confirm_restored_product(self, product_id: str, timestamp_ms: int) -> None:
+        self._recovery_pending = False
+        self.tracking._reconcile(timestamp_ms)
+        self.store.log_event(
+            timestamp_ms, self.config.process_id, "RECOVERY",
+            "Live product matches checkpoint", product_id,
+            self.current_product.run_id,
+        )
+        log.info(
+            "Recovered active run run_id=%s product_id=%s",
+            self.current_product.run_id, product_id,
+        )

@@ -159,7 +159,7 @@ executes common transitions and persistence. Derived signals, product fields, co
 sync remain independent support modules shared by every strategy.
 
 See [lifecycle composition, readiness and model limits](LIFECYCLE.md) for YAML and
-Python alternatives, including a broker-free equivalent replay.
+script alternatives, including a broker-free equivalent replay.
 
 ## Lifecycle: what starts and ends what
 
@@ -179,7 +179,7 @@ Process and product events are deliberately separate:
 - `derived`: expressions in `lifecycle.rules`;
 - `both`: accept both mechanisms.
 
-A registered synchronous `lifecycle_policy` replaces these configured automatic mechanisms; no YAML source setting selects Python.
+A registered synchronous `lifecycle_policy` replaces these configured automatic mechanisms; the function registration selects the script.
 
 REST lifecycle endpoints are direct operator/application commands and remain available.
 

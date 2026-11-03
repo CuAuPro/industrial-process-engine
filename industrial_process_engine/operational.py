@@ -221,13 +221,13 @@ class OperationalRuntime:
             quality = "STALE"
         elif product is None:
             mapping = self.engine.config.mapping_by_name.get(name)
-            unavailable = self.processor.awaiting_live_confirmation or name not in self.processor.observed_signals
+            unavailable = self.processor.lifecycle._recovery_pending or name not in self.processor.observed_signals
             if mapping:
                 source = self.engine.datasource_status()[mapping.source]
                 unavailable |= source["enabled"] and not source["connected"]
             if unavailable or self.processor.service_state != "RUNNING":
                 quality = "UNAVAILABLE"
-        elif self.processor.awaiting_live_confirmation and meta.stale_after_ms is not None:
+        elif self.processor.lifecycle._recovery_pending and meta.stale_after_ms is not None:
             quality = "UNAVAILABLE"
         return MeasurementValue(
             measurement_id="product." + name if product is not None else name, value=item.value if item and quality == "GOOD" else None,
@@ -271,7 +271,7 @@ class OperationalRuntime:
             progress.unavailable_reason = "missing_or_invalid_target_or_completed"
             estimate.unavailable_reason = progress.unavailable_reason
             return progress, estimate
-        if not processing or self.processor.awaiting_live_confirmation or self.processor.service_state != "RUNNING":
+        if not processing or self.processor.lifecycle._recovery_pending or self.processor.service_state != "RUNNING":
             progress.quality = "UNAVAILABLE"
             progress.unavailable_reason = "execution_not_current_or_reconciling"
             estimate.unavailable_reason = progress.unavailable_reason
@@ -393,7 +393,7 @@ class OperationalRuntime:
         self._unresolved_runs = {row["run_id"] for row in self.engine.store.unresolved_runs(self.engine.config.process_id)}
         spatial = processor.spatial_aggregator.products if processor.spatial_aggregator else {}
         tracking_quality = "GOOD"
-        if processor.awaiting_live_confirmation or not inputs_available or processor.service_state != "RUNNING":
+        if processor.lifecycle._recovery_pending or not inputs_available or processor.service_state != "RUNNING":
             tracking_quality = "UNAVAILABLE"
         elif processor.transport or processor.position:
             tracker = processor.transport or processor.position
@@ -535,7 +535,7 @@ class OperationalRuntime:
                 current_product_ids=[p.product_id for p in processor.current_products],
             ),
             runtime=RuntimeAvailability(service_state=str(processor.service_state), inputs_available=inputs_available,
-                                        reconciling=processor.awaiting_live_confirmation, queue_dropped=dropped,
+                                        reconciling=processor.lifecycle._recovery_pending, queue_dropped=dropped,
                                         historian_available=self.engine.sink.healthy if self.engine.config.questdb.enabled else None),
             products=list(product_views.values()), material_presence=material_presence,
             station_observations=station_observations,
@@ -550,7 +550,7 @@ class OperationalRuntime:
     def _update_conditions(self, readings, inputs_available, dropped, now):
         builtins = {
             "runtime.input_unavailable": (not inputs_available, "Input unavailable", "data", "warning"),
-            "runtime.reconciling": (self.processor.awaiting_live_confirmation, "Reconciling process identity", "data", "warning"),
+            "runtime.reconciling": (self.processor.lifecycle._recovery_pending, "Reconciling process identity", "data", "warning"),
             "runtime.identity_unresolved": (bool(self._unresolved_runs or self.processor.provisional_product_id), "Product identity unresolved", "data", "warning"),
             "runtime.processing_error": (self.processor.service_state == "ERROR", "Processing error", "runtime", "error"),
             "runtime.input_loss": (dropped > 0, "Input updates were lost in this session", "data", "warning"),
