@@ -654,3 +654,7 @@ class TrackingCoordinator:
     def complete_rebase(self) -> None:
         self.segment_rebase_pending = False
         self.product_rebase_pending = False
+
+    def discard_run(self, run_id: str) -> None:
+        if self.spatial_aggregator is not None and run_id in self.spatial_aggregator.products:
+            self.spatial_aggregator.remove(run_id)

@@ -159,8 +159,11 @@ class LifecycleCoordinator:
                     "Recovery ended unmatched run run_id=%s product_id=%s: %s",
                     run_id, product_id, reason,
                 )
+                self.tracking.discard_run(run_id)
+                self.spatial_contexts.pop(run_id, None)
                 self._clear_product()
                 self.awaiting_reconciliation = False
+                self.checkpointing.checkpoint(event.timestamp_ms)
                 return
             if event.event_type == EventType.PROCESS_START:
                 live_product_id = event.product_id or self._product_id()
