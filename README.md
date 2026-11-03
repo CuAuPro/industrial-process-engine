@@ -153,9 +153,13 @@ sensor locations are tracking/spatial configuration—not a separate processor t
 `ProcessProcessor` is the single-writer orchestrator. Its reusable functional components
 are split into `SignalAggregationCoordinator`, `LifecycleCoordinator`,
 `TrackingCoordinator`, and `ProcessorStateManager`. A `CycleModelController`,
-`ContinuousModelController`, or `TransformationModelController` owns only model-specific
-run transitions and validation. Derived signals, product fields, consumption, storage and
+`ContinuousModelController`, or `TransformationModelController` defines model-specific
+membership, run-boundary and genealogy policy. Lifecycle owns run identity and
+executes common transitions and persistence. Derived signals, product fields, consumption, storage and
 sync remain independent support modules shared by every strategy.
+
+See [lifecycle composition, readiness and model limits](LIFECYCLE.md) for YAML and
+Python alternatives, including a broker-free equivalent replay.
 
 ## Lifecycle: what starts and ends what
 
@@ -173,7 +177,8 @@ Process and product events are deliberately separate:
 
 - `explicit`: MQTT product topics, product-ID transitions and mapping edges;
 - `derived`: expressions in `lifecycle.rules`;
-- `both`: accept both mechanisms.
+- `both`: accept both mechanisms;
+- `python`: a registered synchronous `lifecycle_policy` replaces all configured automatic mechanisms.
 
 REST lifecycle endpoints are direct operator/application commands and remain available.
 
@@ -368,7 +373,12 @@ The package also keeps these extension points:
 
 ### Startup lifecycle options
 
-`ProcessHooks.on_startup()` is optional and returns `None` by default:
+`ProcessHooks.on_startup()` is optional and returns `None` by default. Declare
+`startup_sources` for the sources it needs; queue processing continues while
+waiting, exceptions retry at most every five seconds, and ordinary lifecycle
+confirmation supersedes a delayed fallback. See [the startup contract](LIFECYCLE.md#readiness-and-startup).
+
+Startup choices:
 
 | Desired startup behavior | Hook behavior | Result |
 |---|---|---|
@@ -633,3 +643,7 @@ replays. To also run the disposable-service checks, set `IPE_TEST_MQTT_PORT` to 
 local broker port and `IPE_TEST_QUESTDB_CONF` to the local QWP connection string, then
 run `python -m pytest industrial_process_engine/tests/test_connectivity_services.py`.
 Each run uses unique topics/tables and removes its QuestDB tables afterward.
+
+For an already installed published application dependency, update it with
+`python -m pip install --upgrade -r requirements.txt`. Application requirements
+remain unpinned; development requirements remain editable.

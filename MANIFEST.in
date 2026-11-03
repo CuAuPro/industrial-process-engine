@@ -1,5 +1,6 @@
 include README.md
 include README_ADVANCED.md
+include LIFECYCLE.md
 include manage.py
 recursive-include industrial_process_engine/simulators *.yaml
 recursive-include industrial_process_engine/templates/basic *

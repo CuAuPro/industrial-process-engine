@@ -84,3 +84,13 @@ samples. The furnace publishes individual slab slot/temperature updates alongsid
 shared furnace measurements. The cutting line retains parent/child genealogy.
 Missing targets and stale/stopped inputs produce unavailable estimates. `demo.*`
 conditions use illustrative limits, not production alarm limits.
+
+## Choosing a model
+
+See the [five-example model and limitation table](../../LIFECYCLE.md#production-model-choice-and-limits)
+for boundaries, measurement ownership, restart and application responsibilities.
+For a broker-free comparison of YAML and Python lot rules, run:
+
+```sh
+python -m industrial_process_engine.simulators.lot_change
+```

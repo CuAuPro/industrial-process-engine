@@ -187,7 +187,7 @@ run with the first product and closes it when membership becomes empty.
 
 With `close_run: process_end`, `PROCESS_START` must occur before products enter and
 `PROCESS_END` closes the run. This permits an empty interval before, between, or after
-products in the same cycle. It requires `lifecycle.source: explicit` or `both`.
+products in the same cycle. It requires `lifecycle.source: explicit`, `both`, or a registered `python` policy.
 
 ## Continuous line
 
@@ -371,7 +371,9 @@ product data, or both streams. Distance tracking/spatial output is not supported
 
 ## Lifecycle sources
 
-`lifecycle.source` is `explicit`, `derived`, or `both` where the model allows it.
+`lifecycle.source` is `explicit`, `derived`, `both`, or `python` where the model allows it.
+Python mode registers `ProcessEngine(..., lifecycle_policy=policy)` and replaces
+configured automatic lifecycle mechanisms. See [the Python interface and model limits](LIFECYCLE.md).
 Transformation and `cycle` with `close_run: process_end` require `explicit` or `both`
 because their run boundary must be observable.
 
