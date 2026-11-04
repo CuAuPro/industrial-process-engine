@@ -31,17 +31,12 @@ python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 ```
 
-For development, keep the engine checkout at `../industrial_process_engine` and
-install `requirements-dev.txt` instead of `requirements.txt`. This uses editable
-engine sources and installs the test tools. Reactivate the environment in each
-new terminal; leave it with `deactivate`.
+Copy `.env.example` to `.env` for credentials or runtime overrides.
+Configure connections and processing in `config/settings.yaml`.
 
 ## Local run
 
-With the development requirements installed:
-
 ```sh
-python -m pytest
 python tools/synthetic_demo.py --port 8081
 ```
 
@@ -72,8 +67,6 @@ plant lifecycle definitions.
 
 Python 3.12+ is required. MQTT, OPC UA, QuestDB and SQLite connections are owned
 by `industrial-connect`; IPE owns signal mapping, processing and persistence rules.
-For local development, keep `industrial-connect/` beside `ot-l2/` and install
-`requirements-dev.txt` to use both libraries in editable mode.
 
 Connection settings live under `mqtt.connection`, `opcua.connection`,
 `questdb.connection`, and `storage.sqlite`. YAML owns stable, non-secret settings:
@@ -110,9 +103,8 @@ Use the same `application_uri` in `opcua.connection`; approve the client certifi
 on the OPC UA server. Disabled sources do not open connections. Offline demos disable
 all external transports and use a separate SQLite database.
 
-To update an already installed published engine, run
-`python -m pip install --upgrade -r requirements.txt`. The application dependency
-stays unpinned; use editable `requirements-dev.txt` for source development.
+To update dependencies, run
+`python -m pip install --upgrade -r requirements.txt`.
 
 For application rules with ordering or several conditions, set `lifecycle.source: script` and register a synchronous `ProcessEngine(..., lifecycle_policy=policy)` in both
 `main.py` and the offline demo. Simple mappings, changes and short rules may stay

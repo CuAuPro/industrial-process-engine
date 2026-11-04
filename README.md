@@ -18,16 +18,11 @@ OPC UA subscriptions use `opcua.publishing_interval_ms` and
 (default 1); increase it to retain intermediate detected changes between publish
 cycles. Verify server-revised intervals and capacity before commissioning.
 
-The package is new and intentionally has no compatibility layer for the former project
-name or YAML schema.
-
 ## Install
 
 ```bash
 python -m pip install industrial-process-engine
 ```
-
-Before the first PyPI release, install this checkout with `python -m pip install -e .`.
 
 ## Start a project
 
@@ -60,10 +55,8 @@ python -m pip install -r requirements.txt
 python main.py
 ```
 
-The command creates `main.py`, `config/settings.yaml`, separate application
-extension modules, a config test,
-requirements for PyPI and editable development,
-Docker files, and an Azure Pipelines example. Set the registry path and service
+The command creates `main.py`, `config/settings.yaml`, application modules,
+a config test, dependency files, Docker files and an Azure Pipelines example. Set the registry path and service
 connection in its YAML before enabling the pipeline.
 To try the generated application, start a local MQTT broker on port 1883 and run
 `python -m industrial_process_engine.simulators.discrete_cnc --parts 2 --samples-per-part 12`
@@ -72,16 +65,6 @@ The sample products appear at `http://127.0.0.1:8080/api/v1/products`.
 Edit the sample MQTT mapping and lifecycle topics for the real process. The init
 command will not overwrite an existing directory.
 
-For local engine changes, keep the engine checkout beside the new application and
-install it in the application's virtual environment:
-
-```bash
-python -m pip install -r requirements-dev.txt
-```
-
-This replaces the PyPI installation with an editable one. Use the regular
-`requirements.txt` installation when working only on the application.
-
 ```python
 from industrial_process_engine import ProcessEngine, load_config
 
@@ -89,19 +72,10 @@ engine = ProcessEngine(load_config("process.yaml"), sqlite_path="data/process.db
 engine.start()
 ```
 
-Use a new SQLite path or manually remove the old development database. The engine does
-not migrate or detect old schemas.
-
 ## Quick start with a simulator
 
-Install the checkout and start an MQTT broker on `localhost:1883`:
-
-```bash
-python -m pip install -e ".[dev]"
-```
-
-Then use two terminals. The first command runs the engine, its packaged YAML and the REST
-API on `http://127.0.0.1:8000`; the second publishes the matching PLC-like messages:
+Start an MQTT broker on `localhost:1883` and use two terminals. The first command
+runs the engine, its packaged YAML and the REST API on `http://127.0.0.1:8000`; the second publishes the matching PLC-like messages:
 
 ```bash
 # Terminal 1
@@ -557,7 +531,7 @@ python manage.py build
 ```
 
 `manage.py build` runs tests, builds the wheel and source distribution, and checks
-both artifacts. For a first PyPI upload, create an account-wide API token in your
+both artifacts. To publish a release, create an API token in your
 [PyPI account settings](https://pypi.org/manage/account/#api-tokens). Run the
 following in an interactive PowerShell 7 terminal from this repository. The token
 input is masked; the script checks it before Twine starts and removes it from
@@ -589,11 +563,9 @@ import names are `industrial-process-engine` and `industrial_process_engine`.
 
 ## Shared connectivity
 
-Install local development dependencies with `python -m pip install -r requirements-dev.txt`.
-The expected checkout layout is `projects/industrial-connect` beside
-`projects/ot-l2/industrial_process_engine`. The connector package is editable and
-provides MQTT, OPC UA, QuestDB QWP and SQLite resource management. IPE contains only
-payload/signal adapters and process-specific SQL schemas and delivery policy.
+`industrial-connect` provides MQTT, OPC UA, QuestDB QWP and SQLite resource
+management and is installed with IPE. IPE handles payload/signal adapters,
+process-specific SQL schemas and delivery policy.
 
 ```yaml
 mqtt:
@@ -646,6 +618,5 @@ local broker port and `IPE_TEST_QUESTDB_CONF` to the local QWP connection string
 run `python -m pytest industrial_process_engine/tests/test_connectivity_services.py`.
 Each run uses unique topics/tables and removes its QuestDB tables afterward.
 
-For an already installed published application dependency, update it with
-`python -m pip install --upgrade -r requirements.txt`. Application requirements
-remain unpinned; development requirements remain editable.
+To update an application's dependencies, run
+`python -m pip install --upgrade -r requirements.txt`.

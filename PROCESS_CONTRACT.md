@@ -461,16 +461,14 @@ Active conditions and explicit presence are persisted separately from event rete
 
 ## Deployment and testing
 
-Existing SQLite databases gain operational tables automatically. Product data,
-process-time data and QuestDB schemas are unchanged. No historical records are
-deleted for this feature. Existing lifecycle/control/admin routes remain available
-to applications; give external consumers a read-only gateway allowing the new GET endpoints
-and necessary history endpoints, blocking command/admin routes.
+SQLite stores operational metadata, presence, conditions and events. External
+consumers should use a read-only gateway allowing snapshot, catalog, event and
+history GET endpoints while blocking lifecycle, control and admin routes.
 
 Run packaged demos as described in README and inspect `/api/v1/catalog` and
-`/api/v1/snapshot`. The sibling SCL application provides `python replay.py` for a
-broker-free local demonstration with production mappings and separate storage.
+`/api/v1/snapshot`. For a broker-free lifecycle replay, run
+`python -m industrial_process_engine.simulators.lot_change`.
 
-Run `python -m pytest` in both repositories. Acceptance includes multiple products,
+Run `python -m pytest`. Acceptance includes multiple products,
 unknown buffers, station overlap, recipe estimates, stale inputs, conditions,
 detached snapshots, recovery and event catch-up after retention/reset.
