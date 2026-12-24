@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 
@@ -56,40 +58,79 @@ def clean_build_outputs() -> None:
 
 def build() -> None:
     clean_build_outputs()
-    run("-m", "pytest")
     run("-m", "build")
-    artifacts = sorted(str(path) for path in (ROOT / "dist").iterdir())
-    run("-m", "twine", "check", *artifacts)
+    run("-m", "twine", "check", *map(str, release_artifacts()))
+
+
+def release_artifacts() -> tuple[Path, Path]:
+    version = ".".join(map(str, current_version()))
+    distribution = f"industrial_process_engine-{version}"
+    dist = ROOT / "dist"
+    wheels = list(dist.glob(f"{distribution}-*.whl"))
+    source = dist / f"{distribution}.tar.gz"
+    if len(wheels) != 1 or not source.is_file():
+        raise RuntimeError(f"Expected a wheel and source distribution for {version}. Run python manage.py build.")
+    return wheels[0], source
+
+
+def smoke() -> None:
+    wheel, _ = release_artifacts()
+    version = ".".join(map(str, current_version()))
+    env = {
+        key: value for key, value in os.environ.items()
+        if not key.upper().startswith(("MQTT_", "OPCUA_", "QUESTDB_", "SQLITE_"))
+    }
+    with tempfile.TemporaryDirectory(prefix="ipe-wheel-smoke-") as directory:
+        installed = Path(directory) / "installed"
+        subprocess.run(
+            [sys.executable, "-I", "-m", "pip", "--isolated", "install", "--no-index", "--no-deps", "--target", str(installed), str(wheel)],
+            cwd=directory, env=env, check=True,
+        )
+        subprocess.run(
+            [sys.executable, "-I", str(ROOT / "tools" / "wheel_smoke.py"), str(installed), version],
+            cwd=directory, env=env, check=True,
+        )
 
 
 def publish(repository: str) -> None:
-    artifacts = sorted(str(path) for path in (ROOT / "dist").iterdir())
     command = ["-m", "twine", "upload"]
     if repository == "testpypi":
         command.extend(["--repository", "testpypi"])
-    run(*command, *artifacts)
+    run(*command, *map(str, release_artifacts()))
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Build and publish industrial-process-engine")
-    parser.add_argument("action", choices=("build", "patch", "minor", "major", "publish"))
+    parser = argparse.ArgumentParser(description="Build, smoke-test and publish industrial-process-engine")
+    parser.add_argument("action", choices=("build", "patch", "minor", "major", "smoke", "publish"))
     parser.add_argument(
         "--publish", action="store_true",
-        help="Publish after build; useful with patch, minor, or major",
+        help="Run framework tests once, then build, smoke-test and publish",
     )
     parser.add_argument(
         "--repository", choices=("pypi", "testpypi"), default="pypi",
         help="Package index (default: PyPI); package name comes from pyproject.toml",
     )
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.publish and args.action in {"smoke", "publish"}:
+        parser.error("--publish requires build, patch, minor or major")
+    return args
 
 
 def main() -> None:
     args = parse_args()
+    if args.action == "smoke":
+        smoke()
+        return
+    if args.action == "publish":
+        publish(args.repository)
+        return
+    if args.publish:
+        run("-m", "pytest")
     if args.action in {"patch", "minor", "major"}:
         bump(args.action)
     build()
-    if args.action == "publish" or args.publish:
+    if args.publish:
+        smoke()
         publish(args.repository)
 
 

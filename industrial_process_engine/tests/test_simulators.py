@@ -48,6 +48,7 @@ def timestamp_ms(message):
     ).timestamp() * 1000)
 
 
+@pytest.mark.demo
 def test_rolling_mill_uses_separate_product_topic_and_reverses_in_pass_two():
     settings = MillSettings(
         products=1, passes=3, initial_length_m=6, entry_speed_m_min=120,
@@ -202,6 +203,7 @@ def test_rolling_mill_demo_completes_three_integrated_passes(tmp_path):
     assert {window["segment_no"] for window in windows} == {1, 2, 3}
 
 
+@pytest.mark.demo
 def test_rolling_mill_generates_multiple_unique_product_cycles():
     messages = RollingMillSimulator(
         MillSettings(
@@ -221,6 +223,7 @@ def test_rolling_mill_generates_multiple_unique_product_cycles():
     assert all(product_id.startswith("ROLL-") for product_id in generated_ids)
 
 
+@pytest.mark.demo
 def test_batch_furnace_heats_and_soaks_three_simultaneous_pieces():
     messages = list(FurnaceSimulator(FurnaceSettings(
         mode="batch", batch_size=3, batch_cycles=1,
@@ -245,6 +248,7 @@ def test_batch_furnace_heats_and_soaks_three_simultaneous_pieces():
     assert max(row["NaturalGasFlowM3H"] for row in process) > 0
 
 
+@pytest.mark.demo
 def test_pusher_furnace_adds_advances_and_drains_products():
     messages = list(FurnaceSimulator(FurnaceSettings(
         mode="pusher", products=5, pusher_capacity=3,

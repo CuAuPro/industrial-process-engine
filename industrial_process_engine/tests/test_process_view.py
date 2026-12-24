@@ -431,42 +431,7 @@ def test_concurrent_reads_never_mix_product_transition_snapshots(config_factory)
         engine.graceful_shutdown()
 
 
-def test_shared_freshness_and_context_selection(config_factory):
-    engine = runtime(config_factory, {"stale_after_ms": 30000}, metadata={
-        "temperature": {"category": "context"},
-    })
-    assert "temperature" in engine.process_views.catalog.context_signals
-    assert next(m for m in engine.process_views.catalog.measurements if m.id == "temperature").stale_after_ms == 30000
-    update(engine, "temperature", 850)
-    assert snapshot(engine, 31000).readings["temperature"].quality == "GOOD"
-    assert snapshot(engine, 31001).readings["temperature"].quality == "STALE"
-
-
-def test_derived_dependencies_use_shared_freshness_without_mutating_inputs():
-    from industrial_process_engine import DerivedSignalRegistry
-    from industrial_process_engine.domain import SignalValue
-    from industrial_process_engine.processing.derived_signals import DerivedSignalEngine
-
-    registry = DerivedSignalRegistry()
-
-    @registry.register("result", value_type="float")
-    def result(signals, timestamp_ms):
-        return signals["used"].value
-
-    @registry.register("chained", value_type="float")
-    def chained(signals, timestamp_ms):
-        return signals["result"].value
-
-    values = {"used": SignalValue(12, True, 1000), "unrelated": SignalValue(99, True, 0)}
-    engine = DerivedSignalEngine(registry, stale_after_ms=1000)
-    assert all(u.quality for u in engine.evaluate(values, 2000))
-    assert all(not u.quality and u.value is None for u in engine.evaluate(values, 2001))
-    assert values["used"].quality and values["used"].value == 12
-    override = DerivedSignalEngine(registry, stale_after_ms=1000, stale_overrides={"used": None})
-    assert all(u.quality for u in override.evaluate(values, 9000))
-
-
-def test_loading_preserves_shared_timeout_and_omitted_metadata(tmp_path):
+def test_yaml_context_and_inherited_timeout_reach_catalog_and_snapshot(tmp_path):
     from industrial_process_engine.config import load_config
     path = tmp_path / "settings.yaml"
     path.write_text("""service: {name: test, title: Test, description: Test, version: '0.1.0'}
@@ -481,5 +446,12 @@ mappings:
     assert config.aggregation.stale_after_ms == 30000
     assert "stale_after_ms" not in config.mapping_by_name["temperature"].semantic.model_fields_set
     engine = ProcessEngine(config, sqlite_path=tmp_path / "state.sqlite")
+    engine.store.initialize()
+    engine.processor.start()
+    engine._inputs_initialized.set()
+    assert "temperature" in engine.process_views.catalog.context_signals
     definition = next(m for m in engine.process_views.catalog.measurements if m.id == "temperature")
     assert definition.stale_after_ms == 30000
+    update(engine, "temperature", 850)
+    assert snapshot(engine, 31000).readings["temperature"].quality == "GOOD"
+    assert snapshot(engine, 31001).readings["temperature"].quality == "STALE"

@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 from queue import Queue
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
@@ -116,6 +117,7 @@ def test_input_drains_on_shutdown_and_reports_connector_and_engine_losses():
     assert adapter.dropped_count == 4
 
 
+@pytest.mark.integration
 def test_local_opcua_server_reaches_engine_and_sqlite(config_factory):
     import socket
     import time
@@ -170,10 +172,7 @@ def test_local_opcua_server_reaches_engine_and_sqlite(config_factory):
     assert not engine.opcua._thread.is_alive()
 
 
-def test_engine_waits_for_initial_connector_then_consumes_queued_signals(
-    config_factory,
-):
-    import time
+def test_first_opcua_connection_updates_readiness_without_blocking_signals(config_factory, monkeypatch):
     from industrial_process_engine import ProcessEngine
     from industrial_process_engine.domain import SignalUpdate
 
@@ -185,19 +184,30 @@ def test_engine_waits_for_initial_connector_then_consumes_queued_signals(
         sqlite_path=config_factory.sqlite_path,
         opcua_connector_factory=lambda config: fake,
     )
+    update = SignalUpdate("temperature", 12, True, 1, "test", "test")
+    processed = Event()
+    handle = engine.processor.handle
+
+    def observe(item):
+        handle(item)
+        if item is update:
+            processed.set()
+
+    monkeypatch.setattr(engine.processor, "handle", observe)
     engine.start()
     try:
-        engine.enqueue(SignalUpdate("temperature", 12, True, 1, "test", "test"))
-        assert engine.waiting_for_initial_inputs
-        assert "temperature" not in engine.processor.signal_state
-        fake.connected = True
-        deadline = time.monotonic() + 2
-        while (
-            "temperature" not in engine.processor.signal_state
-            and time.monotonic() < deadline
-        ):
-            time.sleep(0.01)
+        engine.enqueue(update)
+        assert processed.wait(3), "An unavailable OPC UA connector blocked the input queue"
         assert engine.processor.signal_state["temperature"].value == 12
+        assert not engine.inputs_ready
+        assert engine.waiting_for_initial_inputs
+        fake.connected = True
+        assert engine._inputs_initialized.wait(3), "The worker did not observe the initial connection"
+        assert engine.inputs_ready
+        assert not engine.waiting_for_initial_inputs
+
+        fake.connected = False
+        assert not engine.inputs_ready
         assert not engine.waiting_for_initial_inputs
     finally:
         engine.graceful_shutdown()

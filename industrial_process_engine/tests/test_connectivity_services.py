@@ -15,6 +15,9 @@ from industrial_process_engine.config import QuestDbConfig
 from industrial_process_engine.storage.questdb import QuestDBSink
 
 
+pytestmark = pytest.mark.integration
+
+
 @pytest.mark.skipif(
     not os.getenv("IPE_TEST_MQTT_PORT"),
     reason="Set IPE_TEST_MQTT_PORT for a disposable broker",

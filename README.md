@@ -525,12 +525,23 @@ the expected event sequence for every demo.
 
 ```bash
 python -m pip install -e ".[dev]"
-python -m pytest
-python manage.py build
 ```
 
-`manage.py build` runs tests, builds the wheel and source distribution, and checks
-both artifacts. To publish a release, create an API token in your
+| Goal | Command |
+|---|---|
+| Run framework regressions locally | `python -m pytest` |
+| Build and check the wheel and source distribution | `python manage.py build` |
+| Smoke-test the installed wheel | `python manage.py smoke` |
+| Check the synthetic data generators | `python -m pytest -m demo` |
+| Check real connector behavior | `python -m pytest -m integration` |
+
+For wheel CI, run `python -m pytest`, `python manage.py build`, and
+`python manage.py smoke` once each, in that order. The build performs packaging
+and metadata checks. The smoke check installs the wheel separately and starts a
+generated application offline. See [the testing policy](TESTING.md) for suite
+boundaries and application testing.
+
+To publish a release, create an API token in your
 [PyPI account settings](https://pypi.org/manage/account/#api-tokens). Run the
 following in an interactive PowerShell 7 terminal from this repository. The token
 input is masked; the script checks it before Twine starts and removes it from
@@ -547,18 +558,19 @@ try {
 }
 ```
 
-`publish` rebuilds and checks before uploading. A noninteractive command runner
-cannot answer Twine's token prompt, so use the PowerShell steps above rather
-than relying on Twine to ask. TestPyPI uses a separate account and token; enter
-that token and replace the publish command with:
+`publish` uploads the current version's artifacts from `dist/`. Run the test,
+build, and smoke steps before uploading. A noninteractive command runner
+cannot answer Twine's token prompt, so use the PowerShell steps above. TestPyPI
+uses a separate account and token. With that token, use:
 
 ```bash
 python manage.py publish --repository testpypi
 ```
 
-Use `python manage.py patch`, `minor`, or `major` to bump the version before a new
-release; add `--publish` to upload in the same command. The distribution and
-import names are `industrial-process-engine` and `industrial_process_engine`.
+Use `python manage.py patch`, `minor`, or `major` to bump the version and build
+its artifacts. Add `--publish` for the one-command workflow that tests once,
+builds, smoke-tests, and uploads. The distribution and import names are
+`industrial-process-engine` and `industrial_process_engine`.
 
 ## Shared connectivity
 
@@ -617,11 +629,12 @@ certificate separately. Constructors do not write files. Application hooks
 keep the same normalized `read_many(names, reason)` interface. Test injection now uses
 `opcua_connector_factory(config)` returning a connector, rather than an asyncua driver.
 
-The normal test suite includes an in-process OPC UA server and broker-free application
-replays. To also run the disposable-service checks, set `IPE_TEST_MQTT_PORT` to the
-local broker port and `IPE_TEST_QUESTDB_CONF` to the local QWP connection string, then
-run `python -m pytest industrial_process_engine/tests/test_connectivity_services.py`.
-Each run uses unique topics/tables and removes its QuestDB tables afterward.
+The default suite includes broker-free replays and connector tests with fakes.
+`python -m pytest -m integration` starts a loopback OPC UA server for its test.
+Set `IPE_TEST_MQTT_PORT` to a disposable local broker port and
+`IPE_TEST_QUESTDB_CONF` to a disposable local QWP connection string to enable
+those two checks in the same run. Each run uses unique topics and tables and
+removes its QuestDB tables afterward.
 
 To update an application's dependencies, run
 `python -m pip install --upgrade -r requirements.txt`.

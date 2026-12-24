@@ -16,6 +16,7 @@ def test_init_project_creates_valid_config_without_overwriting(tmp_path):
     config = load_config(project / "config/settings.yaml")
     assert config.service.name == "my_line"
     assert config.process.id == "MY_LINE"
+    assert config.process.model == "cycle"
     assert (project / "requirements.txt").read_text(encoding="utf-8").strip() == "industrial-process-engine"
     assert (project / "requirements-dev.txt").read_text(encoding="utf-8").startswith("-e ../../industrial-connect[mqtt,opcua,questdb]")
     assert (project / "application/derived_signals.py").is_file()
@@ -52,37 +53,8 @@ def test_init_simulator_messages_match_starter_config(tmp_path):
     assert parsed[-1].product_id == "CNC-0001"
 
 
-def test_generated_synthetic_demo_runs_without_external_connections(tmp_path):
-    project = tmp_path / "demo-line"
-    init_project(project)
-    script = '''
-import runpy
-demo = runpy.run_path("tools/synthetic_demo.py")
-config = demo["demo_config"]()
-assert not any(getattr(config, source).enabled for source in ("mqtt", "opcua", "questdb"))
-engine = demo["ProcessEngine"](config, sqlite_path="data/check.db", product_fields=demo["product_fields"])
-snapshots = []
-class Stop:
-    def is_set(self):
-        return False
-    def wait(self, seconds):
-        snapshots.append(engine.snapshot())
-        return False
-engine.start()
-try:
-    demo["feed"](engine, Stop())
-    assert any(e.recipe_id == "demo-machining" and e.completion.expected_finish_ts is not None
-               for snapshot in snapshots for e in snapshot.products)
-    assert all(snapshot.source_id == "DEMO_LINE_DEMO" for snapshot in snapshots)
-finally:
-    engine.graceful_shutdown()
-'''
-    result = subprocess.run([sys.executable, "-c", script], cwd=project, capture_output=True, text=True, timeout=60)
-    assert result.returncode == 0, result.stdout + result.stderr
-
-
 @pytest.mark.parametrize("model,template_name", [("cycle", None), ("continuous", None), ("transformation", None), ("continuous", "rolling-mill")])
-def test_model_starter_demo_runs_with_matching_lifecycle(tmp_path, model, template_name):
+def test_model_starter_demo_runs_offline_with_matching_lifecycle(tmp_path, model, template_name):
     project = tmp_path / "model-line"
     init_project(project, model, template_name)
     config = load_config(project / "config/settings.yaml")
@@ -91,6 +63,7 @@ def test_model_starter_demo_runs_with_matching_lifecycle(tmp_path, model, templa
 import runpy
 demo = runpy.run_path("tools/synthetic_demo.py")
 config = demo["demo_config"]()
+assert not any(getattr(config, source).enabled for source in ("mqtt", "opcua", "questdb"))
 engine = demo["ProcessEngine"](config, sqlite_path="data/check.db",
     product_fields=demo["product_fields"], derived_signals=demo["derived_signals"])
 snapshots = []
@@ -104,6 +77,10 @@ try:
     demo["feed"](engine, Stop())
     assert any(s.products for s in snapshots)
     assert all(s.runtime.service_state == "RUNNING" for s in snapshots)
+    assert all(s.source_id == "MODEL_LINE_DEMO" for s in snapshots)
+    if config.process.model == "cycle":
+        assert any(p.recipe_id == "demo-machining" and p.completion.expected_finish_ts is not None
+                   for s in snapshots for p in s.products)
     if config.process.step_progress:
         assert any(p.step_progress.fraction is not None for s in snapshots for p in s.products)
         assert any(p.progress.fraction is not None for s in snapshots for p in s.products)

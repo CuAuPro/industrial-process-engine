@@ -63,4 +63,8 @@ include-package-data = false
 
 [tool.pytest.ini_options]
 testpaths = ["industrial_process_engine/tests"]
-addopts = "-q -p industrial_process_engine.tests.fixtures"
+addopts = "-q -p industrial_process_engine.tests.fixtures -m 'not (demo or integration)'"
+markers = [
+    "demo: checks of synthetic data generation that do not exercise the framework",
+    "integration: checks that open real network connections to test services",
+]

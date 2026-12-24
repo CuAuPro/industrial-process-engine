@@ -1,7 +1,10 @@
 include README.md
 include README_ADVANCED.md
 include LIFECYCLE.md
+include PROCESS_CONTRACT.md
+include TESTING.md
 include manage.py
+include tools/wheel_smoke.py
 recursive-include industrial_process_engine/simulators *.yaml
 recursive-include industrial_process_engine/templates/basic *
 include industrial_process_engine/templates/basic/.gitignore

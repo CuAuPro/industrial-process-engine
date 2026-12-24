@@ -60,6 +60,26 @@ def test_no_expiry_dependency_still_rejects_future_and_nonfinite_values():
     assert result.quality and result.value is True
 
 
+def test_derived_dependencies_use_shared_freshness_without_mutating_inputs():
+    registry = DerivedSignalRegistry()
+
+    @registry.register("result", value_type="float")
+    def result(signals, timestamp_ms):
+        return signals["used"].value
+
+    @registry.register("chained", value_type="float")
+    def chained(signals, timestamp_ms):
+        return signals["result"].value
+
+    values = {"used": SignalValue(12, True, 1000), "unrelated": SignalValue(99, True, 0)}
+    engine = DerivedSignalEngine(registry, stale_after_ms=1000)
+    assert all(reading.quality for reading in engine.evaluate(values, 2000))
+    assert all(not reading.quality and reading.value is None for reading in engine.evaluate(values, 2001))
+    assert values["used"].quality and values["used"].value == 12
+    override = DerivedSignalEngine(registry, stale_after_ms=1000, stale_overrides={"used": None})
+    assert all(reading.quality for reading in override.evaluate(values, 9000))
+
+
 @pytest.mark.parametrize("offset, quality", [(600_000, True), (600_001, False)])
 def test_default_clock_tolerance_has_a_boundary(offset, quality):
     signals = DerivedSignalRegistry()
