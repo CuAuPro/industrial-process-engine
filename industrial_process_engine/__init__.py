@@ -26,7 +26,7 @@ from industrial_process_engine.process_view import (
     ValueBinding,
 )
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 
 __all__ = [
     "LifecycleContext", "LifecyclePolicy", "SignalSnapshot", "ProcessView", "ProductView",

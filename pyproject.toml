@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "industrial-process-engine"
-version = "0.1.1"
+version = "0.1.2"
 description = "OT-oriented industrial process and product data engine"
 readme = "README.md"
 requires-python = ">=3.12"
