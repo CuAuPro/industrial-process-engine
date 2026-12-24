@@ -435,12 +435,11 @@ processing is unavailable, otherwise `normal`. Checkpoint-restored runs keep the
 
 ## REST API
 
-Process data consumers use `GET /api/v1/catalog`, `GET /api/v1/snapshot`, and
-`GET /api/v1/operational-events?after=<cursor>`. These expose local product presence,
-measurement semantics and quality, conditions, and optional recipe-based progress
-and ETA. The catalog is generated from existing mappings and registries; physical
-station offsets stay in `spatial.stations`. See
-[Process contract](PROCESS_CONTRACT.md) for configuration and integration.
+Use `GET /api/v1/overview` for a compact factory view, `GET /api/v1/catalog` for
+signal definitions, and `GET /api/v1/snapshot` for the full live view. Poll
+`GET /api/v1/events?after=<cursor>` for process transitions. Commissioning logs
+are available at `GET /api/v1/diagnostics/events`. See the
+[process contract](PROCESS_CONTRACT.md) for configuration and integration.
 
 - `GET /api/v1/status`
 - `GET /api/v1/runs/current`
@@ -562,6 +561,12 @@ release; add `--publish` to upload in the same command. The distribution and
 import names are `industrial-process-engine` and `industrial_process_engine`.
 
 ## Shared connectivity
+
+Connection fields accept whole-value references such as `"${OPCUA_USERNAME}"`
+and `"${OPCUA_USERNAME:-reader}"`. The first requires the variable to be set.
+The second uses the fallback when the variable is unset or empty. `${NAME:-}`
+leaves an optional field unset. A reference supplies its field directly. For
+connection fields without a reference, the usual environment overrides still apply.
 
 `industrial-connect` provides MQTT, OPC UA, QuestDB QWP and SQLite resource
 management and is installed with IPE. IPE handles payload/signal adapters,

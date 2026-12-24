@@ -26,7 +26,7 @@ def runtime(config_factory, operational=None, fields=None, spatial=None, metadat
     engine.store.initialize()
     engine.processor.start()
     engine._inputs_initialized.set()
-    engine.operational.restore()
+    engine.process_views.restore()
     return engine
 
 
@@ -35,7 +35,7 @@ def update(engine, name, value, timestamp=1000, quality=True):
 
 
 def snapshot(engine, timestamp=1000):
-    engine.operational.refresh(timestamp)
+    engine.process_views.refresh(timestamp)
     return engine.snapshot()
 
 
@@ -43,7 +43,7 @@ def test_catalog_measurement_semantics_and_no_controller_addresses(config_factor
     engine = runtime(config_factory, metadata={
         "temperature": {"unit": "°C", "category": "product", "attribution": "shared"},
     })
-    catalog = engine.operational.catalog.model_dump()
+    catalog = engine.process_views.catalog.model_dump()
     assert catalog["label"] == engine.config.service.title
     measurement = next(m for m in catalog["measurements"] if m["id"] == "temperature")
     assert measurement["unit"] == "°C"
@@ -59,7 +59,7 @@ def test_station_samples_separate_occupancy_coverage_and_material_coordinate(con
     engine = runtime(config_factory, operational={
         "stations": {"AV16": {"name": "MILL RUNOUT TABLE", "piece_id": "product_id", "measurements": ["temperature"]}},
     }, metadata={"product_id": {"stale_after_ms": None}})
-    location = next(location for location in engine.operational.catalog.locations if location.id == "AV16")
+    location = next(location for location in engine.process_views.catalog.locations if location.id == "AV16")
     assert location.label == "MILL RUNOUT TABLE"
     update(engine, "product_id", "WAITING", 1000)
     update(engine, "temperature", 900, 1000)
@@ -67,17 +67,17 @@ def test_station_samples_separate_occupancy_coverage_and_material_coordinate(con
     assert station.tracked_product_id == "WAITING" and station.product_id is None
     assert station.sensor_coverage == "UNVERIFIED" and station.attribution == "zone_association"
     assert station.readings["temperature"].value == 900
-    events = engine.store.operational_events(engine.config.process_id, None, 100)["events"]
+    events = engine.store.process_events(engine.config.process_id, None, 100)["events"]
     samples = [e for e in events if e["code"] == "STATION_MEASUREMENT_OBSERVED"]
     assert not samples
     assert events[-1]["code"] == "STATION_OCCUPANCY_CHANGED"
     assert events[-1]["details"]["readings"]["temperature"]["value"] == 900
     snapshot(engine, 1001)
-    assert len(engine.store.operational_events(engine.config.process_id, None, 100)["events"]) == len(events)
+    assert len(engine.store.process_events(engine.config.process_id, None, 100)["events"]) == len(events)
     update(engine, "product_id", "NEXT", 2000)
     station = snapshot(engine, 2000).station_observations[0]
     assert station.readings["temperature"].value is None  # Do not relabel the previous plate's sample.
-    assert len([e for e in engine.store.operational_events(engine.config.process_id, None, 100)["events"]
+    assert len([e for e in engine.store.process_events(engine.config.process_id, None, 100)["events"]
                 if e["code"] == "STATION_MEASUREMENT_OBSERVED"]) == 0
     update(engine, "temperature", 800, 2000, quality=False)
     assert snapshot(engine, 2000).station_observations[0].readings["temperature"].quality == "INVALID"
@@ -94,11 +94,11 @@ def test_station_product_attribution_requires_good_coverage_evidence(config_fact
     assert snapshot(engine, 1000).station_observations[0].sensor_coverage == "UNKNOWN"
     update(engine, "position", 1, 2000)
     update(engine, "temperature", 950, 2000)
-    event_count = len(engine.store.operational_events(engine.config.process_id, None, 100)["events"])
+    event_count = len(engine.store.process_events(engine.config.process_id, None, 100)["events"])
     station = snapshot(engine, 2000).station_observations[0]
     assert station.product_id == "PLATE" and station.attribution == "direct_product"
     assert station.readings["temperature"].value == 950
-    assert len(engine.store.operational_events(engine.config.process_id, None, 100)["events"]) == event_count
+    assert len(engine.store.process_events(engine.config.process_id, None, 100)["events"]) == event_count
     update(engine, "position", 0, 3000)
     assert snapshot(engine, 3000).station_observations[0].sensor_coverage == "CLEAR"
     update(engine, "position", 1, 4000, quality=False)
@@ -121,7 +121,7 @@ def test_invalid_semantic_references_rejected_at_construction(config_factory):
 
 def test_live_process_context_is_independent_of_product_membership(config_factory):
     engine = runtime(config_factory)
-    assert engine.operational.catalog.context_signals == ["product_id"]
+    assert engine.process_views.catalog.context_signals == ["product_id"]
     assert snapshot(engine).readings["product_id"].quality == "MISSING"
     update(engine, "product_id", "")
     assert snapshot(engine).readings["product_id"].value == ""
@@ -180,7 +180,7 @@ def test_condition_hysteresis_unknown_persistence_and_cursor(config_factory):
         "code": "hot", "label": "Temperature deviation", "when": "temperature > 900",
         "clear_when": "temperature < 850", "debounce_ms": 500, "measurement_ids": ["temperature"],
     }]})
-    cursor = engine.store.operational_cursor()
+    cursor = engine.store.process_event_cursor()
     update(engine, "temperature", 950)
     assert not any(c.code == "hot" and c.status == "ACTIVE" for c in snapshot(engine).conditions)
     assert any(c.code == "hot" and c.status == "ACTIVE" for c in snapshot(engine, 1500).conditions)
@@ -189,12 +189,12 @@ def test_condition_hysteresis_unknown_persistence_and_cursor(config_factory):
     assert any(c.code == "hot" and c.status == "UNKNOWN" for c in snapshot(engine, 8000).conditions)
     update(engine, "temperature", 800, 9000)
     assert not any(c.code == "hot" for c in snapshot(engine, 9000).conditions)
-    events = engine.store.operational_events(engine.config.process_id, cursor, 100)["events"]
+    events = engine.store.process_events(engine.config.process_id, cursor, 100)["events"]
     assert [e["code"] for e in events if e["details"].get("code") == "hot"] == [
         "CONDITION_ACTIVE", "CONDITION_UNKNOWN", "CONDITION_CLEARED",
     ]
-    engine.operational.restore()
-    assert engine.operational._conditions["hot"].status == "CLEARED"
+    engine.process_views.restore()
+    assert engine.process_views._conditions["hot"].status == "CLEARED"
 
 
 def test_recipe_target_progress_eta_and_stale_rate(config_factory):
@@ -227,19 +227,47 @@ def test_event_pagination_retention_and_reset(config_factory):
     engine = runtime(config_factory)
     for number in range(3):
         engine.store.log_event(1000, engine.config.process_id, "PRODUCT_ENTER", "Entered", f"P{number}")
-    first = engine.store.operational_events(engine.config.process_id, None, 1)
-    second = engine.store.operational_events(engine.config.process_id, first["next_cursor"], 1)
+    first = engine.store.process_events(engine.config.process_id, None, 1)
+    second = engine.store.process_events(engine.config.process_id, first["next_cursor"], 1)
     assert first["has_more"] and second["has_more"]
     assert first["events"][0]["sequence"] < second["events"][0]["sequence"]
-    engine.store.retain_operational_events(2000)
+    engine.store.retain_process_events(2000)
     with pytest.raises(EventCursorGap):
-        engine.store.operational_events(engine.config.process_id, first["next_cursor"])
-    cursor = engine.store.operational_cursor()
+        engine.store.process_events(engine.config.process_id, first["next_cursor"])
+    cursor = engine.store.process_event_cursor()
     engine.store.reset()
     with pytest.raises(EventCursorGap):
-        engine.store.operational_events(engine.config.process_id, cursor)
-    response = TestClient(create_app(engine)).get("/api/v1/operational-events", params={"after": cursor})
+        engine.store.process_events(engine.config.process_id, cursor)
+    response = TestClient(create_app(engine)).get("/api/v1/events", params={"after": cursor})
     assert response.status_code == 409
+
+
+def test_overview_selection_and_event_catch_up(config_factory):
+    engine = runtime(config_factory, overrides={
+        "overview": {"readings": ["temperature"], "idiotism": ["position"]},
+    })
+    client = TestClient(create_app(engine))
+    update(engine, "temperature", 30.0)
+    update(engine, "position", 2.0)
+    full = snapshot(engine)
+    overview = client.get("/api/v1/overview").json()
+    assert set(overview["readings"]) == {"temperature"}
+    assert overview["readings"]["temperature"]["value"] == 30.0
+    assert overview["idiotism"] == {"position": full.readings["position"].model_dump()}
+    assert "equipment" not in overview and "utilities" not in overview
+    assert (overview["revision"], overview["event_cursor"]) == (full.revision, full.event_cursor)
+
+    engine.store.log_event(1001, engine.config.process_id, "PRODUCT_ENTER", "Entered", "P1")
+    engine.store.log_event(1002, engine.config.process_id, "PRODUCT_EXIT", "Exited", "P1")
+    page = client.get("/api/v1/events", params={"after": overview["event_cursor"]}).json()
+    assert [event["code"] for event in page["events"]] == ["PRODUCT_ENTER", "PRODUCT_EXIT"]
+    diagnostics = client.get("/api/v1/diagnostics/events").json()
+    assert isinstance(diagnostics, list) and diagnostics
+
+    with pytest.raises(ValueError, match="overview.readings references unknown signals"):
+        runtime(config_factory, overrides={"overview": {"readings": ["unmapped_signal"]}})
+    with pytest.raises(ValueError, match="invalid overview group name: 'process'"):
+        runtime(config_factory, overrides={"overview": {"process": ["temperature"]}})
 
 
 def test_worker_publishes_atomic_product_transitions_and_presence(config_factory):
@@ -276,9 +304,9 @@ def test_worker_publishes_atomic_product_transitions_and_presence(config_factory
 
 def test_presence_recovery_requires_new_observation(config_factory):
     engine = runtime(config_factory)
-    engine.operational.observe_presence(PresenceUpdate(location_id="process", timestamp_ms=1000,
+    engine.process_views.observe_presence(PresenceUpdate(location_id="process", timestamp_ms=1000,
                                                       products=[PresentProduct(product_id="A", identity_kind="coil")]))
-    engine.operational.restore()
+    engine.process_views.restore()
     value = snapshot(engine)
     assert value.material_presence[0].observation == "UNKNOWN"
     assert value.material_presence[0].products[0].product_id == "A"
@@ -291,7 +319,7 @@ def test_spatial_catalog_and_product_occupancy_use_existing_station_offsets(conf
     engine = runtime(config_factory, fields=fields, spatial={
         "origin": "process_entry", "line_length_m": 5.0, "stations": {"sensor": {"offset_m": 2.0}},
     })
-    assert next(location for location in engine.operational.catalog.locations if location.id == "sensor").offset_m == 2.0
+    assert next(location for location in engine.process_views.catalog.locations if location.id == "sensor").offset_m == 2.0
     update(engine, "position", 0)
     engine.processor.handle(ProcessEvent(EventType.PRODUCT_ENTER, 1000, "A", {"grade": "G1"}))
     update(engine, "position", 3, 2000)
@@ -338,7 +366,7 @@ def test_derived_and_registered_metadata_generate_catalog_without_yaml_inventory
     fields = ProductFieldRegistry()
     fields.input("recipe_target", output_type="double", capture="start", summary=False, semantic={"unit": "m"})
     engine = runtime(config_factory, fields=fields, derived=derived)
-    definitions = {m.id: m for m in engine.operational.catalog.measurements}
+    definitions = {m.id: m for m in engine.process_views.catalog.measurements}
     assert definitions["double_temperature"].unit == "°C"
     assert definitions["double_temperature"].representation == "calculated"
     assert definitions["product.recipe_target"].stale_after_ms is None
@@ -407,8 +435,8 @@ def test_shared_freshness_and_context_selection(config_factory):
     engine = runtime(config_factory, {"stale_after_ms": 30000}, metadata={
         "temperature": {"category": "context"},
     })
-    assert "temperature" in engine.operational.catalog.context_signals
-    assert next(m for m in engine.operational.catalog.measurements if m.id == "temperature").stale_after_ms == 30000
+    assert "temperature" in engine.process_views.catalog.context_signals
+    assert next(m for m in engine.process_views.catalog.measurements if m.id == "temperature").stale_after_ms == 30000
     update(engine, "temperature", 850)
     assert snapshot(engine, 31000).readings["temperature"].quality == "GOOD"
     assert snapshot(engine, 31001).readings["temperature"].quality == "STALE"
@@ -453,5 +481,5 @@ mappings:
     assert config.aggregation.stale_after_ms == 30000
     assert "stale_after_ms" not in config.mapping_by_name["temperature"].semantic.model_fields_set
     engine = ProcessEngine(config, sqlite_path=tmp_path / "state.sqlite")
-    definition = next(m for m in engine.operational.catalog.measurements if m.id == "temperature")
+    definition = next(m for m in engine.process_views.catalog.measurements if m.id == "temperature")
     assert definition.stale_after_ms == 30000

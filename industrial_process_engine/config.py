@@ -3,18 +3,22 @@ from __future__ import annotations
 import math
 import os
 import re
+from dataclasses import fields
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, TypeVar, get_type_hints
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
+from industrial_connect.config import EnvConfig
 from industrial_connect.mqtt import MqttConfig as MqttConnection
 from industrial_connect.opcua import OpcUaConfig as OpcUaConnection
 from industrial_connect.db import QuestDbConfig as QuestDbConnection, SqliteConfig as SqliteConnection
 
 from industrial_process_engine.domain import EventType
 from industrial_process_engine.units import LINEAR_SPEED_UNITS, MeasurementUnit
-from industrial_process_engine.semantic import ConditionConfig, MeasurementMetadata, ProgressConfig, ValueBinding, StationObservationConfig
+from industrial_process_engine.process_view import (
+    ConditionConfig, MeasurementMetadata, OverviewConfig, ProgressConfig, StationObservationConfig, ValueBinding,
+)
 
 SignalType = Literal["float", "int", "bool", "string"]
 OutputType = Literal["double", "int", "long", "symbol", "varchar", "char"]
@@ -470,6 +474,7 @@ class AppConfig(StrictConfigModel):
     storage: StorageConfig = Field(default_factory=StorageConfig)
     service: ServiceConfig
     process: ProcessConfig
+    overview: OverviewConfig = Field(default_factory=OverviewConfig)
     mqtt: MqttConfig = Field(default_factory=MqttConfig)
     opcua: OpcUaConfig = Field(default_factory=OpcUaConfig)
     mappings: list[MappingConfig]
@@ -792,6 +797,43 @@ def load_config(path: str | Path) -> AppConfig:
     return apply_environment(raw)
 
 
+_ENV_REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-(.*))?\}")
+_Connection = TypeVar("_Connection", bound=EnvConfig)
+
+
+def _load_connection(connection_type: type[_Connection], prefix: str, values: dict[str, Any]) -> _Connection:
+    references = {
+        key: match for key, value in values.items()
+        if isinstance(value, str) and (match := _ENV_REFERENCE.fullmatch(value))
+    }
+    if not references:
+        return connection_type.from_mapping(values)
+
+    names = {field.name for field in fields(connection_type)}
+    hints = get_type_hints(connection_type)
+    overrides = {
+        key: value for key, value in values.items()
+        if key not in names or prefix + key.upper() not in os.environ
+    }
+    for key, reference in references.items():
+        if key not in names:
+            raise TypeError(f"Unknown configuration field: {key}")
+        variable, default = reference.groups()
+        raw = os.getenv(variable)
+        if default is not None and not raw:
+            raw = default or None
+        elif raw is None:
+            raise ValueError(f"Required environment variable {variable} is unset")
+        try:
+            overrides[key] = TypeAdapter(hints[key]).validate_python(raw)
+        except ValidationError:
+            raise ValueError(f"Invalid environment value for {variable} in {prefix}{key.upper()}") from None
+
+    # Explicit references take priority for their field. industrial-connect still
+    # handles implicit overrides and validates the resulting connection.
+    return connection_type.from_env(prefix=prefix, **overrides)
+
+
 def apply_environment(raw: dict[str, Any]) -> AppConfig:
     """Apply explicit deployment overrides before connector validation."""
     for section, connection_type in (("mqtt", MqttConnection), ("opcua", OpcUaConnection), ("questdb", QuestDbConnection)):
@@ -803,12 +845,12 @@ def apply_environment(raw: dict[str, Any]) -> AppConfig:
             "opcua": {"endpoint": "opc.tcp://localhost:4840", "security_policy": "None", "security_mode": "None"},
             "questdb": {"conf": "ws::addr=localhost:9000;auto_flush=off;"},
         }[section]
-        settings["connection"] = connection_type.from_mapping(defaults | connection)
+        settings["connection"] = _load_connection(connection_type, section.upper() + "_", defaults | connection)
         if (value := os.getenv(section.upper() + "_ENABLED")) is not None:
             settings["enabled"] = _parse_bool(value)
     storage = raw.setdefault("storage", {})
-    storage["sqlite"] = SqliteConnection.from_mapping(
-        {"database": "data/l2.db", "timeout": 30} | storage.get("sqlite", {}),
+    storage["sqlite"] = _load_connection(
+        SqliteConnection, "SQLITE_", {"database": "data/l2.db", "timeout": 30} | storage.get("sqlite", {}),
     )
     for key in ("publishing_interval_ms", "sampling_interval_ms", "queue_size"):
         if (value := os.getenv("OPCUA_" + key.upper())) is not None:

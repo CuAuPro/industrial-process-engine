@@ -10,8 +10,9 @@ Start an engine and use:
 
 ```text
 GET /api/v1/catalog
+GET /api/v1/overview
 GET /api/v1/snapshot
-GET /api/v1/operational-events?after=<cursor>&limit=100
+GET /api/v1/events?after=<cursor>&limit=100
 ```
 
 Process metadata and view settings live under the existing `process` section:
@@ -27,16 +28,47 @@ the semantic configuration. Make `process.source_id` unique across instances.
 The catalog is assembled automatically from existing mappings, outputs, registered
 derived signals and product fields. No second measurement inventory is required.
 
+## Factory overview
+
+Use `/api/v1/overview` for a compact live view of one process. It shares the
+snapshot's `session_id`, `revision`, `generated_ts`, and `event_cursor`. Poll
+`/api/v1/events` with that cursor to catch transitions. The commissioning log
+is available at `/api/v1/diagnostics/events`.
+
+The overview includes process identity, model, state, current and downstream
+products, station presence, service health, and conditions. Products include
+recipe, position or slot, and progress or ETA where available.
+
+Select live measurements by defining named groups of normalized signals:
+
+```yaml
+overview:
+  readings: [furnace_temperature_c]
+  meters: [natural_gas_meter_m3]
+```
+
+`readings` and `meters` appear as top-level JSON properties. Each maps the
+selected signal names to their value, unit, quality, and observation timestamp.
+Group names are open and can be chosen by the application, provided they do not
+collide with the standard overview fields. Without configured groups, the overview
+contains only its standard fields. The full snapshot includes all mapped and
+derived readings and per-product context, including allocated consumption where
+configured. The catalog describes each reading and its history.
+
+## Live snapshot
+
 Snapshots are detached projections published by the single worker after each
 operation and at least once per second. `generated_ts` is publication time;
 `state_updated_ts` is the latest worker operation. Neither replaces the individual
 observation timestamps. Timestamps use UTC Unix milliseconds. Session IDs change
 on service start; snapshot revisions are monotonic within a session.
 
-`runtime.service_state` is software state. Snapshot `process.state` requires the
-configured `process.operational_state` binding and is otherwise null with MISSING
-quality. Product activity indicates work membership or remaining tracked material,
-not whether machinery is moving.
+`runtime.service_state` describes the software. The catalog's `process_state`
+identifies the signal behind snapshot `process.state` and how it is used. A
+configured `process.operational_state` signal supplies the value directly. With
+speed tracking, IPE can instead report `MOVING`, `STOPPED` or `REVERSING` from
+the tracking speed and its reading quality. Processes without either source
+report MISSING state. Product activity describes membership or tracked material.
 Diagnostic `/api/v1/status` retains internal information for commissioning.
 
 ## Snapshot structure
@@ -54,11 +86,13 @@ Diagnostic `/api/v1/status` retains internal information for commissioning.
 Runtime availability and physical process state remain separate. The process view
 has no automatic RUNNING/STOPPED inference from software health. Consumers use
 `/catalog` for definitions, `/snapshot` for a consistent online view, and
-`/operational-events` for transitions. `/status` is the commissioning interface.
+`/events` for transitions. `/status` is the commissioning interface.
 
 Live readings are not repeated under another snapshot context or measurement list.
 The catalog's `context_signals` selects the line observations relevant to a compact
-view. Entry/exit IDs in these readings do not create tracked product records.
+view. IPE includes the lifecycle identity, configured speed for speed tracking,
+and the state source by default. `semantic.category` can override the default
+classification. Entry and exit readings describe the associated location.
 
 ## Live process context
 

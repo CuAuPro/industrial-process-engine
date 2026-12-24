@@ -29,7 +29,7 @@ def test_demo_runner_resolves_every_packaged_configuration():
             "derived_signals", "product_fields", "hooks", "consumption_metrics",
         }
         engine = ProcessEngine(load_config(path), **demo_extensions(demo))
-        assert engine.operational.catalog.contract_version == "1.0"
+        assert engine.process_views.catalog.contract_version == "1.0"
 
 
 def test_discrete_cnc_simulator_creates_one_summary_per_part(tmp_path, monkeypatch):

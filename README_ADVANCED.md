@@ -1,7 +1,7 @@
 # Industrial Process Engine: advanced configuration
 
 This document describes supported model, stream and processing combinations for version
-`0.1.0`. Configuration is strict: unknown keys are rejected. In particular, `line_id`,
+`0.1.1`. Configuration is strict: unknown keys are rejected. In particular, `line_id`,
 top-level `aggregation`, and mapping-level `aggregate` are not accepted.
 
 ## Combination matrix

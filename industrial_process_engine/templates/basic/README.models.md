@@ -46,7 +46,7 @@ open after the feed finishes; stop with Ctrl+C. Run `python main.py` for normal
 operation. Starter MQTT topics target a local broker; configure real sources
 before commissioning.
 
-Inspect `/api/v1/catalog`, `/api/v1/snapshot`, `/api/v1/operational-events` and
+Inspect `/api/v1/catalog`, `/api/v1/snapshot`, `/api/v1/events` and
 `/docs` at http://127.0.0.1:8081. Snapshot separates runtime health, process state,
 products, live readings, material presence and conditions. Select live context
 once using input `semantic.category: context`; product fields belong to individual products.

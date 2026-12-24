@@ -1,4 +1,4 @@
-"""Single-writer projection of local process meaning onto the public contract."""
+"""Process view contracts and the publisher behind the read APIs."""
 from __future__ import annotations
 
 import hashlib
@@ -6,24 +6,354 @@ import json
 import math
 import threading
 import uuid
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
-from industrial_process_engine.processing.lifecycle_rules import SafeCondition
-from industrial_process_engine.processing.product_fields import ProductInputField, ProductCalculatedField
-from industrial_process_engine.semantic import (
-    CompletionEstimate, HistoryBinding, LocationConfig, LocationDefinition, LocationPresence,
-    MeasurementDefinition, MeasurementMetadata, MeasurementValue, OperationalCondition,
-    PresentProduct, PresenceUpdate, ProcessCatalog, ProcessSnapshot, ProductView, ProductReference,
-    MaterialPresence, ProcessView, ReadingValue,
-    ProgressValue, RuntimeAvailability, StepView, ValueBinding, StationObservation,
-)
+from pydantic import BaseModel, ConfigDict, Field, RootModel, model_validator
+
+from industrial_process_engine.units import speed_to_m_s
 
 if TYPE_CHECKING:
     from industrial_process_engine.engine import ProcessEngine
 
 
-class OperationalRuntime:
+class ContractModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+
+class OverviewConfig(RootModel[dict[str, list[str]]]):
+    root: dict[str, list[str]] = Field(default_factory=dict)
+
+
+class ValueBinding(ContractModel):
+    name: str = Field(min_length=1)
+    kind: Literal["signal", "field"] = "signal"
+
+
+class MeasurementMetadata(ContractModel):
+    category: Literal["process", "product", "equipment", "context", "consumption"] = "process"
+    unit: str | None = None
+    location_id: str | None = None
+    attribution: Literal["process", "direct_product", "shared", "spatial", "allocated"] = "process"
+    stale_after_ms: int | None = Field(default=None, gt=0)
+
+
+class LocationConfig(ContractModel):
+    label: str | None = None
+    kind: Literal["process", "station"]
+    offset_m: float | None = Field(default=None, ge=0)
+
+
+class StationObservationConfig(ContractModel):
+    name: str | None = Field(default=None, min_length=1)
+    piece_id: str = Field(min_length=1)
+    measurements: list[str] = Field(default_factory=list)
+    coverage_when: str | None = None
+
+
+class ProgressConfig(ContractModel):
+    basis: Literal["distance", "time", "count"]
+    scope: Literal["execution", "step"] = "execution"
+    unit: str
+    completed: ValueBinding | None = None
+    target: ValueBinding | None = None
+    target_value: float | None = Field(default=None, gt=0)
+    rate: ValueBinding | None = None
+    rate_unit: Literal["m/s", "m/min", "count/s", "count/min"] | None = None
+    running_when: str | None = None
+
+    @model_validator(mode="after")
+    def validate_inputs(self):
+        if self.basis == "distance" and self.unit != "m" or self.basis == "time" and self.unit != "s":
+            raise ValueError("distance progress uses m; time progress uses s")
+        if self.target is not None and self.target_value is not None:
+            raise ValueError("choose target binding or target_value")
+        if self.basis == "count" and self.completed is None:
+            raise ValueError("count progress requires a completed binding")
+        if self.rate is not None and self.rate_unit is None:
+            raise ValueError("ETA rate requires rate_unit")
+        if self.rate_unit is not None and self.rate is None:
+            raise ValueError("rate_unit requires a rate binding")
+        if self.rate_unit and not self.rate_unit.startswith("m/" if self.basis == "distance" else "count/"):
+            raise ValueError("rate_unit must match progress basis")
+        return self
+
+
+class ConditionConfig(ContractModel):
+    code: str
+    label: str
+    when: str
+    clear_when: str | None = None
+    severity: Literal["info", "warning", "error"] = "warning"
+    category: Literal["process", "product", "equipment", "data", "runtime"] = "process"
+    location_id: str | None = None
+    measurement_ids: list[str] = Field(default_factory=list)
+    debounce_ms: int = Field(default=0, ge=0)
+
+
+Quality = Literal["GOOD", "MISSING", "INVALID", "STALE", "UNAVAILABLE", "ESTIMATED"]
+
+
+class ReadingValue(ContractModel):
+    value: Any = None
+    observed_ts: int | None = None
+    quality: Quality
+    unit: str | None = None
+
+
+class MeasurementValue(ReadingValue):
+    measurement_id: str
+
+
+class StationObservation(ContractModel):
+    station_id: str
+    tracked_product_id: str | None = None
+    product_id: str | None = None
+    run_id: str | None = None
+    occupancy_quality: Quality
+    sensor_coverage: Literal["UNVERIFIED", "CONFIRMED", "CLEAR", "UNKNOWN"]
+    attribution: Literal["none", "zone_association", "direct_product"]
+    readings: dict[str, ReadingValue] = Field(default_factory=dict)
+
+
+class HistoryBinding(ContractModel):
+    stream: Literal["product_data", "process_data_time", "product_summary"]
+    table: str | None
+    column: str
+    calculation: str
+    axis: str | None = None
+    interval: float | None = None
+    attribution: str
+
+
+class MeasurementDefinition(ContractModel):
+    id: str
+    label: str
+    category: str
+    value_type: str
+    unit: str | None = None
+    location_id: str | None = None
+    attribution: str
+    representation: Literal["latest", "captured", "calculated", "managed"]
+    stale_after_ms: int | None
+    history: list[HistoryBinding] = Field(default_factory=list)
+
+
+class LocationDefinition(ContractModel):
+    id: str
+    label: str
+    kind: str
+    offset_m: float | None = None
+
+
+class ProcessStateDefinition(ContractModel):
+    kind: Literal["motion", "signal"]
+    signal_id: str
+
+
+class ProcessCatalog(ContractModel):
+    contract_version: str = "1.0"
+    catalog_revision: str
+    source_id: str
+    process_id: str
+    label: str
+    product_kind: str
+    locations: list[LocationDefinition]
+    measurements: list[MeasurementDefinition]
+    context_signals: list[str] = Field(default_factory=list)
+    process_state: ProcessStateDefinition | None = None
+    capabilities: list[str]
+
+
+class PresentProduct(ContractModel):
+    product_id: str = Field(min_length=1)
+    identity_kind: str = Field(min_length=1)
+    identity_resolved: bool = True
+    start_mode: str | None = None
+    run_id: str | None = None
+    phase: Any = None
+    slot: Any = None
+    position_m: float | None = None
+    observed_ts: int | None = None
+    quality: Quality = "GOOD"
+    context: list[MeasurementValue] = Field(default_factory=list)
+
+
+class LocationPresence(ContractModel):
+    location_id: str
+    observation: Literal["KNOWN", "UNKNOWN", "ESTIMATED"]
+    observed_ts: int | None = None
+    products: list[PresentProduct] = Field(default_factory=list)
+
+
+class PresenceUpdate(ContractModel):
+    """A complete observation of one location; an empty list means known empty."""
+    location_id: str
+    products: list[PresentProduct] = Field(default_factory=list)
+    timestamp_ms: int = Field(ge=0)
+    quality: Quality = "GOOD"
+    stale_after_ms: int | None = Field(default=None, gt=0)
+
+
+class ProgressValue(ContractModel):
+    completed: float | None = None
+    total: float | None = None
+    fraction: float | None = None
+    unit: str | None = None
+    basis: str | None = None
+    scope: str = "execution"
+    quality: Quality = "MISSING"
+    unavailable_reason: str | None = "not_configured"
+
+
+class CompletionEstimate(ContractModel):
+    expected_finish_ts: int | None = None
+    remaining_s: float | None = None
+    calculated_ts: int
+    method: str | None = None
+    quality: Quality = "MISSING"
+    unavailable_reason: str | None = "not_configured"
+
+
+class StepView(ContractModel):
+    id: str
+    label: str
+    occurrence: Any = None
+    scope: str = "execution"
+
+
+class OverviewProduct(ContractModel):
+    product_id: str
+    run_id: str | None = None
+    start_ts: int | None = None
+    activity: Literal["PROCESSING", "PRESENT"]
+    identity_kind: str
+    identity_resolved: bool = True
+    start_mode: str | None = None
+    observed_ts: int | None = None
+    quality: Quality
+    position_m: float | None = None
+    slot: Any = None
+    recipe_id: Any = None
+    step: StepView | None = None
+    phase: Any = None
+    progress: ProgressValue
+    completion: CompletionEstimate
+    step_progress: ProgressValue | None = None
+    step_completion: CompletionEstimate | None = None
+
+
+class ProductView(OverviewProduct):
+    context: dict[str, ReadingValue] = Field(default_factory=dict)
+
+
+class ProductReference(ContractModel):
+    product_id: str
+    run_id: str | None = None
+
+
+class MaterialPresence(ContractModel):
+    location_id: str
+    observation: Literal["KNOWN", "UNKNOWN", "ESTIMATED"]
+    observed_ts: int | None = None
+    products: list[ProductReference] = Field(default_factory=list)
+
+
+class ProcessView(ContractModel):
+    id: str
+    state: Any = None
+    state_quality: Quality = "MISSING"
+    phase: Any = None
+    step: StepView | None = None
+    active_run_id: str | None = None
+    started_ts: int | None = None
+    current_product_ids: list[str] = Field(default_factory=list)
+
+
+class ProcessCondition(ContractModel):
+    code: str
+    label: str
+    category: str
+    severity: str
+    status: Literal["ACTIVE", "CLEARED", "UNKNOWN"]
+    first_occurrence_ts: int | None = None
+    changed_ts: int
+    location_id: str | None = None
+    run_id: str | None = None
+    product_id: str | None = None
+    measurement_ids: list[str] = Field(default_factory=list)
+
+
+class RuntimeAvailability(ContractModel):
+    service_state: str
+    inputs_available: bool
+    reconciling: bool
+    queue_dropped: int
+    historian_available: bool | None
+
+
+class ProcessSnapshot(ContractModel):
+    contract_version: str = "1.0"
+    catalog_revision: str
+    source_id: str
+    session_id: str
+    revision: int
+    generated_ts: int
+    state_updated_ts: int
+    process: ProcessView
+    runtime: RuntimeAvailability
+    products: list[ProductView]
+    material_presence: list[MaterialPresence]
+    station_observations: list[StationObservation] = Field(default_factory=list)
+    readings: dict[str, ReadingValue]
+    conditions: list[ProcessCondition]
+    event_cursor: str
+
+
+class OverviewProcess(ProcessView):
+    label: str
+    model: Literal["continuous", "cycle", "transformation"]
+    product_kind: str
+
+
+class ProcessOverview(ContractModel):
+    model_config = ConfigDict(extra="allow", allow_inf_nan=False)
+    __pydantic_extra__: dict[str, dict[str, ReadingValue]] = Field(init=False)
+
+    contract_version: str
+    catalog_revision: str
+    source_id: str
+    session_id: str
+    revision: int
+    generated_ts: int
+    event_cursor: str
+    process: OverviewProcess
+    runtime: RuntimeAvailability
+    products: list[OverviewProduct]
+    material_presence: list[MaterialPresence]
+    conditions: list[ProcessCondition]
+
+
+class ProcessEventRecord(ContractModel):
+    sequence: int
+    timestamp_ms: int
+    code: str
+    run_id: str | None = None
+    product_id: str | None = None
+    details: dict[str, Any]
+
+
+class EventPage(ContractModel):
+    events: list[ProcessEventRecord]
+    next_cursor: str
+    has_more: bool
+
+
+class ProcessViewPublisher:
+    """Publish the catalog, snapshot and overview for one process."""
+
     def __init__(self, engine: ProcessEngine):
+        from industrial_process_engine.processing.lifecycle_rules import SafeCondition
+
         self.engine = engine
         self.processor = engine.processor
         self.config = engine.config.process
@@ -42,9 +372,10 @@ class OperationalRuntime:
         self.revision = 0
         self._lock = threading.Lock()
         self._snapshot: ProcessSnapshot | None = None
+        self._overview: ProcessOverview | None = None
         self._observations: dict[str, dict[str, Any]] = {}
         self._restored_locations: set[str] = set()
-        self._conditions: dict[str, OperationalCondition] = {}
+        self._conditions: dict[str, ProcessCondition] = {}
         self._start_modes: dict[tuple[str, str], str] = {}
         self._unresolved_runs: set[str] = set()
         self._candidate_since: dict[str, int] = {}
@@ -64,16 +395,31 @@ class OperationalRuntime:
         self._validate()
 
     def _catalog(self) -> ProcessCatalog:
+        from industrial_process_engine.processing.product_fields import ProductCalculatedField, ProductInputField
+
         config = self.engine.config
         definitions = []
         signals = {**config.mapping_by_name, **self.processor.derived_signals.derived_signals}
         default_timeout = config.process.stale_after_ms
+        tracking = config.tracking
+        speed_signal = tracking.speed_signal if tracking and tracking.source == "speed" else None
+        state_binding = self.config.operational_state
+        state_definition = None
+        if state_binding is not None and state_binding.kind == "signal":
+            state_definition = ProcessStateDefinition(kind="signal", signal_id=state_binding.name)
+        elif state_binding is None and speed_signal is not None:
+            state_definition = ProcessStateDefinition(kind="motion", signal_id=speed_signal)
+
+        context_signals = {speed_signal}
+        if config.lifecycle.product_id:
+            context_signals.add(config.lifecycle.product_id.signal)
+        if state_definition is not None:
+            context_signals.add(state_definition.signal_id)
         for name, signal in signals.items():
             station = getattr(signal, "station", None)
-            lifecycle_id = config.lifecycle.product_id
             meta = MeasurementMetadata(
                 stale_after_ms=config.signal_stale_overrides.get(name, default_timeout),
-                category="equipment" if station else "context" if lifecycle_id and name == lifecycle_id.signal else "process",
+                category="equipment" if station else "context" if name in context_signals else "process",
                 location_id=station if station in self.locations else None,
             )
             if signal.semantic:
@@ -136,18 +482,31 @@ class OperationalRuntime:
                        for name, location in self.locations.items()],
             measurements=definitions,
             context_signals=[name for name, meta in self._metadata.items() if meta.category == "context"],
-            capabilities=["presence", "measurements", "conditions", "events", "history"]
+            process_state=state_definition,
+            capabilities=["presence", "measurements", "conditions", "events", "history", "overview"]
                          + (["station_observations"] if self.config.stations else [])
                          + (["step"] if self.config.step else []) + (["progress", "completion_estimate"] if self.config.progress else [])
                          + (["step_progress", "step_completion"] if self.config.step_progress else []),
         )
-        serializable = {**body, "locations": [v.model_dump() for v in body["locations"]],
-                        "measurements": [v.model_dump() for v in definitions], "bindings": self.config.model_dump()}
+        catalog = ProcessCatalog(catalog_revision="", **body)
+        serializable = {
+            **catalog.model_dump(exclude={"catalog_revision"}),
+            "bindings": self.config.model_dump(),
+            "overview": config.overview.model_dump(),
+        }
         revision = hashlib.sha256(json.dumps(serializable, sort_keys=True).encode()).hexdigest()[:16]
-        return ProcessCatalog(catalog_revision=revision, **body)
+        return catalog.model_copy(update={"catalog_revision": revision})
 
     def _validate(self):
         signals, fields = set(self._metadata), set(self._field_metadata)
+        for group, readings in self.engine.config.overview.root.items():
+            if not group.strip() or group in ProcessOverview.model_fields:
+                raise ValueError(f"invalid overview group name: {group!r}")
+            unknown = set(readings) - signals
+            if unknown:
+                raise ValueError(f"overview.{group} references unknown signals: {sorted(unknown)}")
+            if len(readings) != len(set(readings)):
+                raise ValueError(f"overview.{group} readings must be unique")
         ids = [v.id for v in self.catalog.measurements]
         station_measurements = []
         for station_id, station in self.config.stations.items():
@@ -194,7 +553,7 @@ class OperationalRuntime:
     def restore(self):
         self._observations = self.engine.store.load_presence(self.engine.config.process_id)
         self._restored_locations = set(self._observations)
-        self._conditions = {code: OperationalCondition.model_validate(value)
+        self._conditions = {code: ProcessCondition.model_validate(value)
                             for code, value in self.engine.store.load_conditions(self.engine.config.process_id).items()}
 
     def observe_presence(self, update: PresenceUpdate):
@@ -238,6 +597,24 @@ class OperationalRuntime:
         if binding is None or binding.kind == "field" and product is None:
             return None
         return self._value(binding.name, now, product if binding.kind == "field" else None)
+
+    def _process_state(self, readings: dict[str, MeasurementValue]) -> ReadingValue:
+        definition = self.catalog.process_state
+        if definition is None:
+            return ReadingValue(quality="MISSING")
+        reading = readings[definition.signal_id]
+        if definition.kind == "signal":
+            return self._reading(reading)
+        if reading.quality != "GOOD":
+            return ReadingValue(quality=reading.quality, observed_ts=reading.observed_ts)
+        tracking = self.engine.config.tracking
+        unit = self.engine.config.speed_unit
+        assert tracking is not None and unit is not None
+        speed = speed_to_m_s(reading.value, unit)
+        motion = "STOPPED"
+        if abs(speed) > tracking.stopped_epsilon:
+            motion = "MOVING" if speed > 0 else "REVERSING"
+        return ReadingValue(value=motion, quality=reading.quality, observed_ts=reading.observed_ts)
 
     def _bound_value(self, binding, now, product=None):
         value = self._binding(binding, now, product)
@@ -372,7 +749,7 @@ class OperationalRuntime:
             previous = self._station_occupancy.get(station_id)
             if occupancy != previous:
                 if previous is not None or observation.occupancy_quality == "GOOD":
-                    self.engine.store.record_operational_event(self.engine.config.process_id, now,
+                    self.engine.store.record_process_event(self.engine.config.process_id, now,
                         "STATION_OCCUPANCY_CHANGED", observation.model_dump())
                 self._station_occupancy[station_id] = occupancy
         return observations
@@ -506,7 +883,7 @@ class OperationalRuntime:
             location_id=location.location_id, observation=location.observation, observed_ts=location.observed_ts,
             products=[ProductReference(product_id=p.product_id, run_id=p.run_id) for p in location.products],
         ) for location in presence]
-        state = self._binding(self.config.operational_state, now)
+        state = self._process_state(signal_values)
         dropped = sum(getattr(source, "dropped_count", 0) for source in (self.engine.mqtt, self.engine.opcua) if source) + self.engine.queue_dropped
         self._update_conditions(signal_values, inputs_available, dropped, now)
         self.revision += 1
@@ -516,22 +893,27 @@ class OperationalRuntime:
             step = product_views[key].step
             if step is not None and step.occurrence is not None and step != self._steps.get(key):
                 previous = self._steps.get(key)
-                self.engine.store.record_operational_event(
+                self.engine.store.record_process_event(
                     self.engine.config.process_id, now, "STEP_CHANGED",
                     {"step": step.model_dump(), "previous": previous.model_dump() if previous else None},
                     product_id=key[1], run_id=key[0],
                 )
                 self._steps[key] = step
+        current_product = processor.current_product
+        active_run_id = processor.lifecycle.active_run_id
+        started_ts = processor.lifecycle.active_start_ts
+        if active_run_id is None and current_product is not None:
+            active_run_id = current_product.run_id
+            started_ts = current_product.start_ts
         snapshot = ProcessSnapshot(
             catalog_revision=self.catalog.catalog_revision, source_id=self.catalog.source_id,
             session_id=self.session_id, revision=self.revision,
             generated_ts=now, state_updated_ts=self.engine.state_updated_ts,
             process=ProcessView(
-                id=self.catalog.process_id, state=state.value if state else None,
-                state_quality=state.quality if state else "MISSING",
+                id=self.catalog.process_id, state=state.value,
+                state_quality=state.quality,
                 phase=self._bound_value(self.config.phase, now), step=self._step(now),
-                active_run_id=processor.lifecycle.active_run_id,
-                started_ts=processor.lifecycle.active_start_ts,
+                active_run_id=active_run_id, started_ts=started_ts,
                 current_product_ids=[p.product_id for p in processor.current_products],
             ),
             runtime=RuntimeAvailability(service_state=str(processor.service_state), inputs_available=inputs_available,
@@ -542,10 +924,30 @@ class OperationalRuntime:
             readings={name: self._reading(value)
                       for name, value in signal_values.items()},
             conditions=[c for c in self._conditions.values() if c.status != "CLEARED"],
-            event_cursor=self.engine.store.operational_cursor(),
+            event_cursor=self.engine.store.process_event_cursor(),
         )
+        overview = self._build_overview(snapshot)
         with self._lock:
             self._snapshot = snapshot
+            self._overview = overview
+
+    def _build_overview(self, snapshot: ProcessSnapshot) -> ProcessOverview:
+        groups = {
+            group: {name: snapshot.readings[name] for name in readings}
+            for group, readings in self.engine.config.overview.root.items()
+        }
+        return ProcessOverview(
+            contract_version=snapshot.contract_version, catalog_revision=snapshot.catalog_revision,
+            source_id=snapshot.source_id, session_id=snapshot.session_id, revision=snapshot.revision,
+            generated_ts=snapshot.generated_ts, event_cursor=snapshot.event_cursor,
+            process=OverviewProcess(
+                **snapshot.process.model_dump(), label=self.catalog.label,
+                model=self.config.model, product_kind=self.catalog.product_kind,
+            ),
+            runtime=snapshot.runtime, products=snapshot.products, material_presence=snapshot.material_presence,
+            conditions=snapshot.conditions,
+            **groups,
+        )
 
     def _update_conditions(self, readings, inputs_available, dropped, now):
         builtins = {
@@ -604,7 +1006,7 @@ class OperationalRuntime:
             metadata["run_id"] = self.processor.current_product.run_id
             if metadata.get("category") == "product" and len(self.processor.current_products) == 1:
                 metadata["product_id"] = self.processor.current_product.product_id
-        condition = OperationalCondition(code=code, status=status, changed_ts=now, first_occurrence_ts=first, **metadata)
+        condition = ProcessCondition(code=code, status=status, changed_ts=now, first_occurrence_ts=first, **metadata)
         self.engine.store.save_condition(self.engine.config.process_id, condition.model_dump())
         self._conditions[code] = condition
 
@@ -613,3 +1015,9 @@ class OperationalRuntime:
             if self._snapshot is None:
                 raise RuntimeError("runtime has not published a snapshot")
             return self._snapshot.model_copy(deep=True)
+
+    def overview(self) -> ProcessOverview:
+        with self._lock:
+            if self._overview is None:
+                raise RuntimeError("runtime has not published a snapshot")
+            return self._overview.model_copy(deep=True)

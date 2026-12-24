@@ -270,6 +270,8 @@ def test_pusher_furnace_adds_advances_and_drains_products():
 
 def test_furnace_yaml_processes_simultaneous_batch_products(tmp_path, monkeypatch):
     config = load_config("industrial_process_engine/simulators/furnace.yaml")
+    config.mqtt.enabled = False
+    config.questdb.enabled = False
     runtime = ProcessEngine(
         config, sqlite_path=str(tmp_path / "furnace.db"),
         consumption_metrics=furnace_consumption_metrics,
@@ -286,10 +288,14 @@ def test_furnace_yaml_processes_simultaneous_batch_products(tmp_path, monkeypatc
     ), start_timestamp_ms=1_000)
     clock_ms = [1_000]
     monkeypatch.setattr("time.time_ns", lambda: clock_ms[0] * 1_000_000)
+    batch_overviews = []
     for message in simulator.messages():
         assert message.timestamp_ms is not None
         clock_ms[0] = message.timestamp_ms
         runtime.processor.handle(runtime.adapter.parse(message.topic, message.json()))
+        if len(runtime.processor.current_products) == 3:
+            runtime.process_views.refresh(clock_ms[0])
+            batch_overviews.append(runtime.process_views.overview())
 
     products = runtime.store.list_products()
     assert len(products) == 3
@@ -297,6 +303,14 @@ def test_furnace_yaml_processes_simultaneous_batch_products(tmp_path, monkeypatc
     assert len({product["run_id"] for product in products}) == 1
     assert all(product["natural_gas_m3"] > 0 for product in products)
     assert all("natural_gas_consumption_quality" not in product for product in products)
+    overview = batch_overviews[-1].model_dump()
+    assert overview["process"]["model"] == "cycle"
+    assert set(overview["readings"]) == {"furnace_temperature_c"}
+    assert len(overview["products"]) == 3
+    assert {p["run_id"] for p in overview["products"]} == {overview["process"]["active_run_id"]}
+    gas = overview["meters"]["natural_gas_meter_m3"]
+    assert gas["unit"] == "m³" and gas["value"] > 0
+    assert "utilities" not in overview
 
 
 def test_continuous_line_consumption_reaches_product_summary(tmp_path):

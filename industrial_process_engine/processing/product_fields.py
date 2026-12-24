@@ -7,7 +7,7 @@ from typing import Any, Callable, Iterator, Literal, Mapping
 from industrial_process_engine.aggregation.aggregator import Aggregator
 from industrial_process_engine.config import OutputType
 from industrial_process_engine.domain import ProductContext, ProductFieldValue, SignalValue
-from industrial_process_engine.semantic import MeasurementMetadata
+from industrial_process_engine.process_view import MeasurementMetadata
 
 
 PRODUCT_SUMMARY_COLUMNS = {

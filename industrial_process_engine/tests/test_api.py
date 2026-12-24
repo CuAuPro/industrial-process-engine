@@ -69,22 +69,22 @@ def test_status_reuses_published_context_quality_units_and_freshness(config_fact
     runtime.processor.start()
     runtime._inputs_initialized.set()
     assert runtime.status()["context"] == {}
-    runtime.operational.restore()
-    runtime.operational.refresh(1000)
+    runtime.process_views.restore()
+    runtime.process_views.refresh(1000)
     assert runtime.status()["context"]["temperature"]["quality"] == "MISSING"
     runtime.processor.handle(SignalUpdate("temperature", 850.0, True, 1000, "temp", "test"))
     runtime.processor.handle(SignalUpdate("product_id", "COIL-1", True, 1000, "pid", "test"))
-    runtime.operational.refresh(1000)
+    runtime.process_views.refresh(1000)
     assert runtime.status()["context"] == {
-        name: runtime.snapshot().readings[name].model_dump() for name in runtime.operational.catalog.context_signals
+        name: runtime.snapshot().readings[name].model_dump() for name in runtime.process_views.catalog.context_signals
     }
     assert runtime.status()["context"]["temperature"]["value"] == 850.0
     assert runtime.status()["context"]["temperature"]["unit"] == "°C"
-    runtime.operational.refresh(10000)
+    runtime.process_views.refresh(10000)
     assert runtime.status()["context"]["temperature"]["quality"] == "STALE"
     assert runtime.status()["context"]["temperature"]["value"] is None
     runtime.processor.handle(SignalUpdate("temperature", None, False, 11000, "temp", "test"))
-    runtime.operational.refresh(11000)
+    runtime.process_views.refresh(11000)
     assert runtime.status()["context"]["temperature"]["quality"] == "INVALID"
 
 

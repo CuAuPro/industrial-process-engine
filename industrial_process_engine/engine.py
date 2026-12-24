@@ -28,8 +28,9 @@ from industrial_process_engine.processing.derived_signals import DerivedSignal, 
 from industrial_process_engine.processing.product_fields import ProductField, ProductInputField
 from industrial_process_engine.processing.product_fields import ProductManagedField
 from industrial_process_engine.processing.consumption import ConsumptionMetric
-from industrial_process_engine.operational import OperationalRuntime
-from industrial_process_engine.semantic import MeasurementMetadata, PresenceUpdate, ProcessSnapshot
+from industrial_process_engine.process_view import (
+    MeasurementMetadata, PresenceUpdate, ProcessOverview, ProcessSnapshot, ProcessViewPublisher,
+)
 
 log = logging.getLogger(__name__)
 
@@ -145,8 +146,8 @@ class ProcessEngine:
         self.queue_dropped = 0
         self._drop_lock = threading.Lock()
         self.state_updated_ts = self._service_started_ts
-        self._next_operational_at = 0.0
-        self.operational = OperationalRuntime(self)
+        self._next_view_publish_at = 0.0
+        self.process_views = ProcessViewPublisher(self)
 
     @property
     def mqtt_connected(self) -> bool:
@@ -210,7 +211,7 @@ class ProcessEngine:
         )
         try:
             snapshot = self.snapshot()
-            context = {name: snapshot.readings[name].model_dump() for name in self.operational.catalog.context_signals}
+            context = {name: snapshot.readings[name].model_dump() for name in self.process_views.catalog.context_signals}
         except RuntimeError:  # No worker projection exists before engine startup.
             context = {}
         value.update({
@@ -228,10 +229,10 @@ class ProcessEngine:
         self._apply_retention()
         self._next_retention_at = time.monotonic() + self.RETENTION_INTERVAL_S
         self.processor.start()
-        self.operational.restore()
+        self.process_views.restore()
         if self.inputs_ready:
             self._inputs_initialized.set()
-        self._publish_operational()
+        self._publish_process_view()
         self._worker = threading.Thread(target=self._run, name="process-engine", daemon=True)
         self._worker.start()
         self.sync_worker.start()
@@ -253,17 +254,20 @@ class ProcessEngine:
             raise
 
     def observe_presence(self, update: PresenceUpdate) -> None:
-        if update.location_id not in self.operational.locations:
+        if update.location_id not in self.process_views.locations:
             raise ValueError(f"unknown location: {update.location_id}")
         json.dumps(update.model_dump(), allow_nan=False)
         self.enqueue(update.model_copy(deep=True))
 
     def snapshot(self) -> ProcessSnapshot:
-        return self.operational.snapshot()
+        return self.process_views.snapshot()
 
-    def _publish_operational(self) -> None:
-        self.operational.refresh(time.time_ns() // 1_000_000)
-        self._next_operational_at = time.monotonic() + 1.0
+    def overview(self) -> ProcessOverview:
+        return self.process_views.overview()
+
+    def _publish_process_view(self) -> None:
+        self.process_views.refresh(time.time_ns() // 1_000_000)
+        self._next_view_publish_at = time.monotonic() + 1.0
 
     def command(self, command: CommandType) -> None:
         self.enqueue(ControlCommand(command))
@@ -332,8 +336,8 @@ class ProcessEngine:
     def _run(self) -> None:
         pending: list[Any] = []
         while not self._worker_stop.is_set():
-            if time.monotonic() >= self._next_operational_at:
-                self._publish_operational()
+            if time.monotonic() >= self._next_view_publish_at:
+                self._publish_process_view()
             if self.inputs_ready:
                 self._inputs_initialized.set()
             try:
@@ -351,7 +355,7 @@ class ProcessEngine:
                 try:
                     self.processor.handle(TimeTick(now_ms))
                     self.state_updated_ts = now_ms
-                    self._publish_operational()
+                    self._publish_process_view()
                 except Exception as error:
                     self._processing_error(error)
                 continue
@@ -359,7 +363,7 @@ class ProcessEngine:
             timeout = retention_timeout if boundary_ms is None else min(
                 retention_timeout, max(0.0, (boundary_ms - now_ms) / 1000.0),
             )
-            timeout = min(timeout, max(0.0, self._next_operational_at - time.monotonic()))
+            timeout = min(timeout, max(0.0, self._next_view_publish_at - time.monotonic()))
             if not self._startup_hook_called:
                 timeout = min(timeout, max(0.1, self._next_startup_at - time.monotonic()))
             try:
@@ -401,7 +405,7 @@ class ProcessEngine:
                     elif isinstance(item, _StorageResetRequest):
                         self._handle_storage_reset(item)
                     elif isinstance(item, PresenceUpdate):
-                        self.operational.observe_presence(item)
+                        self.process_views.observe_presence(item)
                     else:
                         self.processor.handle(item)
                         startup = self._complete_pending_startup(item)
@@ -410,7 +414,7 @@ class ProcessEngine:
                 except Exception as error:
                     self._processing_error(error)
                 self.state_updated_ts = time.time_ns() // 1_000_000
-                self._publish_operational()
+                self._publish_process_view()
             finally:
                 for _ in range(queue_items):
                     self.queue.task_done()
@@ -445,7 +449,7 @@ class ProcessEngine:
             else:
                 self.processor.handle(snapshot)
                 self.state_updated_ts = time.time_ns() // 1_000_000
-                self._publish_operational()
+                self._publish_process_view()
 
     def _wait_for_startup_position(self, snapshot: LifecycleSnapshot) -> bool:
         position = self.config.position
@@ -528,8 +532,8 @@ class ProcessEngine:
                 raise StorageResetRejected("Cannot reset local storage while a spatial run is draining")
             self.store.reset()
             self.processor.reset_after_storage_reset()
-            self.operational.restore()
-            self._publish_operational()
+            self.process_views.restore()
+            self._publish_process_view()
             logging.getLogger(__name__).warning("Local SQLite storage was dropped and recreated")
         except Exception as error:
             request.error = error
@@ -579,7 +583,7 @@ class ProcessEngine:
                 now_ms - self.config.local_retention.synced_days * day_ms,
                 now_ms - self.config.local_retention.event_log_days * day_ms,
             )
-            self.store.retain_operational_events(now_ms - self.config.local_retention.event_log_days * day_ms)
+            self.store.retain_process_events(now_ms - self.config.local_retention.event_log_days * day_ms)
             if products or windows or events:
                 message = (
                     f"Removed {products} synced products, {windows} process windows, "

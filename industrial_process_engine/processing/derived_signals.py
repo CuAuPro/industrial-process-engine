@@ -12,7 +12,7 @@ from industrial_process_engine.config import (
 )
 from industrial_process_engine.domain import SignalUpdate, SignalValue
 from industrial_process_engine.freshness import signal_is_valid
-from industrial_process_engine.semantic import MeasurementMetadata
+from industrial_process_engine.process_view import MeasurementMetadata
 from industrial_process_engine.input.conversion import coerce_signal_value
 
 log = logging.getLogger(__name__)

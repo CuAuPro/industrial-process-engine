@@ -25,6 +25,10 @@ process:
     measurement_ids:  # Catalog measurement IDs relevant to this warning.
     - furnace_temperature_c
 
+overview:
+  readings: [furnace_temperature_c]
+  meters: [natural_gas_meter_m3]
+
 mqtt:
   connection:
     host: localhost
@@ -84,6 +88,7 @@ mappings:
     id: NaturalGasMeterM3
     name: natural_gas_meter_m3
     type: float
+    unit: m³
   - source: mqtt
     topic: demo/furnace/process
     id: NaturalGasFlowM3H

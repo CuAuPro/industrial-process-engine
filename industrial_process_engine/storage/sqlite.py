@@ -672,7 +672,7 @@ class SQLiteStore:
                 )
             db.execute("COMMIT")
 
-    def record_operational_event(self, process_id: str, timestamp_ms: int, code: str, details: dict[str, Any],
+    def record_process_event(self, process_id: str, timestamp_ms: int, code: str, details: dict[str, Any],
                              product_id: str | None = None, run_id: str | None = None) -> None:
         with self.connection() as db:
             db.execute(
@@ -680,13 +680,13 @@ class SQLiteStore:
                 (process_id, timestamp_ms, code, run_id, product_id, json.dumps(details, allow_nan=False)),
             )
 
-    def operational_cursor(self) -> str:
+    def process_event_cursor(self) -> str:
         with self.connection() as db:
             identity = db.execute("SELECT value FROM operational_metadata WHERE key='storage_id'").fetchone()[0]
             row = db.execute("SELECT seq FROM sqlite_sequence WHERE name='operational_event'").fetchone()
         return f"{identity}:{row[0] if row else 0}"
 
-    def operational_events(self, process_id: str, after: str | None, limit: int = 100) -> dict[str, Any]:
+    def process_events(self, process_id: str, after: str | None, limit: int = 100) -> dict[str, Any]:
         with self.connection() as db:
             metadata = dict(db.execute("SELECT key,value FROM operational_metadata").fetchall())
             identity = metadata["storage_id"]
@@ -749,7 +749,7 @@ class SQLiteStore:
                 db.execute("ROLLBACK")
                 raise
 
-    def retain_operational_events(self, cutoff_ms: int) -> None:
+    def retain_process_events(self, cutoff_ms: int) -> None:
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             try:

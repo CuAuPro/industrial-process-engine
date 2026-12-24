@@ -310,6 +310,43 @@ def test_deployment_environment_overrides_connections(config_factory, monkeypatc
     assert config.opcua.publishing_interval_ms == 400
 
 
+def test_connection_environment_references(config_factory, monkeypatch):
+    raw = config_factory().model_dump(exclude_unset=True)
+    raw["opcua"] = {"connection": {
+        "username": "${OPCUA_USERNAME:-reader}",
+        "password": "${IPE_TEST_OPCUA_PASSWORD:-}",
+    }}
+    raw["mqtt"]["connection"].update(username="MQTT_USERNAME", port="${IPE_TEST_PORT:-1883}")
+    raw["questdb"] = {"connection": {"conf": "${IPE_TEST_QDB_CONF:-ws::addr=localhost:9000;}"}}
+    monkeypatch.setenv("OPCUA_USERNAME", "")
+    monkeypatch.setenv("OPCUA_PASSWORD", "implicit-value")
+    monkeypatch.delenv("IPE_TEST_OPCUA_PASSWORD", raising=False)
+    monkeypatch.delenv("IPE_TEST_QDB_CONF", raising=False)
+    monkeypatch.delenv("MQTT_USERNAME", raising=False)
+    monkeypatch.setenv("MQTT_PORT", "2883")
+    monkeypatch.setenv("IPE_TEST_PORT", "3883")
+
+    config = apply_environment(raw)
+    assert config.opcua.connection.username == "reader"
+    assert config.opcua.connection.password is None
+    assert config.mqtt.connection.port == 3883
+    assert config.mqtt.connection.username == "MQTT_USERNAME"
+    assert config.questdb.connection.conf == "ws::addr=localhost:9000;"
+
+
+@pytest.mark.parametrize("username", [None, "field-reader"])
+def test_connection_environment_reference_requires_a_value(config_factory, monkeypatch, username):
+    raw = config_factory().model_dump(exclude_unset=True)
+    raw["opcua"] = {"connection": {"username": "${IPE_TEST_REQUIRED_OPCUA_USERNAME}"}}
+    if username is None:
+        monkeypatch.delenv("IPE_TEST_REQUIRED_OPCUA_USERNAME", raising=False)
+        with pytest.raises(ValueError, match="Required environment variable IPE_TEST_REQUIRED_OPCUA_USERNAME is unset"):
+            apply_environment(raw)
+    else:
+        monkeypatch.setenv("IPE_TEST_REQUIRED_OPCUA_USERNAME", username)
+        assert apply_environment(raw).opcua.connection.username == username
+
+
 
 
 def test_enabled_questdb_requires_only_used_table_names(config_factory):

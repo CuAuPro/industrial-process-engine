@@ -4,6 +4,10 @@ Each demo has a YAML configuration, an engine/API command, and a matching MQTT
 publisher. Start an MQTT broker on `localhost:1883`, then run the two commands in separate
 terminals.
 
+```bash
+docker run --rm -it -p 127.0.0.1:1883:1883 eclipse-mosquitto:2 sh -c "printf '%s\n' 'listener 1883' 'allow_anonymous true' > /tmp/mosquitto.conf && exec mosquitto -c /tmp/mosquitto.conf"
+```
+
 ## Continuous line: ID ends, position reset starts
 
 ```bash
@@ -75,8 +79,8 @@ curl http://127.0.0.1:8000/api/v1/runs
 ```
 # Operations contract
 
-Every demo exposes `/api/v1/catalog`, `/api/v1/snapshot`, and
-`/api/v1/operational-events`. The continuous line publishes live entry/exit IDs
+Every demo exposes `/api/v1/overview`, `/api/v1/catalog`, `/api/v1/snapshot`, and
+`/api/v1/events`. The continuous line publishes live entry/exit IDs
 under process context and recipe length; the rolling mill publishes tracked products,
 estimated overall pass-count progress and separate current-pass progress/ETA.
 Overall ETA is unavailable without a duration/rate model. CNC publishes a recipe duration and actual elapsed

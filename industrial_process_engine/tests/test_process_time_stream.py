@@ -33,7 +33,7 @@ def test_opcua_retained_values_share_live_time_and_distance_policy(config_factor
         engine.processor.handle(SignalUpdate(name, value, True, 0, name, "opcua"))
     engine.processor.handle(ProcessEvent(EventType.PROCESS_START, 0))
     engine.processor.handle(TimeTick(60_000))
-    engine.operational.refresh(60_000)
+    engine.process_views.refresh(60_000)
     reading = engine.snapshot().readings["temperature"]
     rows = engine.store.list_process_time(config.process_id, 0, 60_000)
     assert len(rows) == 6
@@ -54,7 +54,7 @@ def test_opcua_retained_values_share_live_time_and_distance_policy(config_factor
     engine.processor.handle(TimeTick(70_000))
     row = engine.store.list_process_time(config.process_id, 60_000, 70_000)[0]
     assert row["quality"] == "DATA_GAP" and row["temperature_avg"] is None
-    engine.operational.refresh(70_000)
+    engine.process_views.refresh(70_000)
     assert engine.snapshot().readings["temperature"].quality == "INVALID"
 
 
