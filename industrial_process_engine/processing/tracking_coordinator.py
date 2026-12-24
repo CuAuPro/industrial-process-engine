@@ -87,6 +87,13 @@ class TrackingCoordinator:
         records, drained = self.spatial_aggregator.add_movement(
             movement, self.signals.signal_state, active_run_id,
         )
+        if self.transport is not None and self.transport.config.source == "speed":
+            drain_records, completed = self.spatial_aggregator.advance_draining(
+                movement.end_m - movement.start_m, movement.start_ts, movement.end_ts,
+                self.signals.signal_state,
+            )
+            records.extend(drain_records)
+            drained.extend(completed)
         for record in records:
             self.store.persist_window(record)
         for run_id in drained:
@@ -97,7 +104,8 @@ class TrackingCoordinator:
     def _advance_spatial_drains(
         self, timestamp_ms: int, updates: list[SignalUpdate] | None = None,
     ) -> None:
-        if not self.spatial_enabled or self.spatial_aggregator is None:
+        if (not self.spatial_enabled or self.spatial_aggregator is None
+                or self.config.position is None or self.config.position.source == "speed"):
             return
         previous_ts = self.spatial_drain_last_ts
         self.spatial_drain_last_ts = timestamp_ms
@@ -107,10 +115,7 @@ class TrackingCoordinator:
             product.exit_coordinate_m is not None
             for product in self.spatial_aggregator.products.values()
         )
-        if (
-            not draining or self.config.position is None
-            or self.config.speed_unit is None
-        ):
+        if not draining or self.config.speed_unit is None:
             return
         speed = self.signals.signal_state.get(self.config.position.speed_signal)
         timeout = self.config.signal_stale_overrides.get(
