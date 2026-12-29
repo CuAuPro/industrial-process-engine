@@ -2,6 +2,7 @@
 
 from importlib.metadata import distribution
 from pathlib import Path
+from contextlib import chdir
 import runpy
 import sys
 
@@ -27,6 +28,15 @@ def main() -> None:
     config = demo["demo_config"]()
     assert config.process.id == "STARTER"
     assert not any(getattr(config, source).enabled for source in ("mqtt", "opcua", "questdb"))
+
+    with chdir(project):
+        sys.argv = ["main.py", "--help"]
+        try:
+            runpy.run_path("main.py", run_name="__main__")
+        except SystemExit as error:
+            assert error.code == 0
+        else:
+            raise AssertionError("Starter did not handle --help")
 
     engine = ipe.ProcessEngine(
         config, sqlite_path=str(project / "smoke.db"), product_fields=demo["product_fields"],

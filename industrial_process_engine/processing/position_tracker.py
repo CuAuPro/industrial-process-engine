@@ -53,16 +53,9 @@ class PositionTracker:
 
     def start_segment(self, timestamp_ms: int, raw_position: float | None = None) -> None:
         """Reset product-relative distance for a new direct-position segment."""
-        self.position_m = 0.0
-        self.speed_path_m = 0.0
-        self.furthest_position_m = 0.0
-        self.last_ts = timestamp_ms
+        self.start_product(timestamp_ms)
         if raw_position is not None:
             self.raw_position = raw_position
-        self.active = True
-        self.status = TrackingStatus.STOPPED
-        self._sticky_lost = False
-        self._input_gap = False
 
     def end_product(self) -> None:
         self.active = False

@@ -92,6 +92,10 @@ class ProcessConfig(StrictConfigModel):
             raise ValueError("membership and close_run are only valid for cycle processes")
         return self
 
+    @property
+    def explicit_run_boundaries(self) -> bool:
+        return self.model == "transformation" or self.close_run == "process_end"
+
 
 class StreamOutputConfig(StrictConfigModel):
     name: str | None = None
@@ -124,6 +128,16 @@ class MappingOutputsConfig(StrictConfigModel):
         assert value is not None
         return value
 
+    def variables_for(
+        self, name: str, outputs: list[StreamOutputConfig], spatial_offset_m: float = 0.0,
+    ) -> list[AggregationVariableConfig]:
+        return [
+            AggregationVariableConfig(
+                name=output.name or name, source_name=name, spatial_offset_m=spatial_offset_m,
+                calculation=output.calculation, output_type=self.output_type_for(output),
+            )
+            for output in outputs
+        ]
 
 class BaseMappingConfig(StrictConfigModel):
     source: str
@@ -362,28 +376,6 @@ class SpatialConfig(StrictConfigModel):
         if outside:
             raise ValueError(f"stations exceed spatial line_length_m: {sorted(outside)}")
         return self
-
-
-class AggregationConfig(StrictConfigModel):
-    mode: Literal["distance", "time"] = "distance"
-    interval_m: float | None = Field(default=None, gt=0)
-    interval_s: float | None = Field(default=None, gt=0)
-    stale_after_ms: int | None = Field(default=None, ge=0)
-
-    @model_validator(mode="after")
-    def validate_interval(self) -> "AggregationConfig":
-        if self.mode == "distance":
-            if self.interval_m is None or self.interval_s is not None:
-                raise ValueError("distance aggregation requires interval_m and forbids interval_s")
-        elif self.interval_s is None or self.interval_m is not None:
-            raise ValueError("time aggregation requires interval_s and forbids interval_m")
-        return self
-
-    @property
-    def interval(self) -> float:
-        value = self.interval_m if self.mode == "distance" else self.interval_s
-        assert value is not None
-        return value
 
 
 class ProductDataStreamConfig(StrictConfigModel):
@@ -727,28 +719,19 @@ class AppConfig(StrictConfigModel):
     @property
     def aggregation_variables(self) -> list[AggregationVariableConfig]:
         return [
-            AggregationVariableConfig(
-                name=output.name or mapping.name,
-                source_name=mapping.name,
-                spatial_offset_m=self.effective_spatial_offset(mapping),
-                calculation=output.calculation,
-                output_type=mapping.outputs.output_type_for(output),
+            variable for mapping in self.mappings if mapping.outputs.product_data
+            for variable in mapping.outputs.variables_for(
+                mapping.name, mapping.outputs.product_data, self.effective_spatial_offset(mapping),
             )
-            for mapping in self.mappings
-            for output in mapping.outputs.product_data
         ]
 
     @property
     def process_time_variables(self) -> list[AggregationVariableConfig]:
         return [
-            AggregationVariableConfig(
-                name=output.name or mapping.name,
-                source_name=mapping.name,
-                calculation=output.calculation,
-                output_type=mapping.outputs.output_type_for(output),
+            variable for mapping in self.mappings
+            for variable in mapping.outputs.variables_for(
+                mapping.name, mapping.outputs.process_data_time,
             )
-            for mapping in self.mappings
-            for output in mapping.outputs.process_data_time
         ]
 
     def effective_spatial_offset(self, mapping: BaseMappingConfig) -> float:

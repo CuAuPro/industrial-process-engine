@@ -10,7 +10,7 @@ from typing import Iterator
 
 from industrial_process_engine import DerivedSignalRegistry, DerivedSignalResult
 
-from .common import PublishedMessage, mqtt_client
+from .common import PublishedMessage, publish_messages, publisher_parser
 from . import consumption_metrics as _metrics
 
 consumption_metrics = _metrics.rolling_mill_consumption_metrics
@@ -251,28 +251,11 @@ def publish(args: argparse.Namespace) -> None:
         reverse_distance_m=args.reverse_distance_m,
         seed=args.seed,
     ))
-    client = None if args.dry_run else mqtt_client(args)
-    try:
-        for message in simulator.messages():
-            if client is None:
-                print(message.topic, message.json())
-            else:
-                client.publish(message.topic, message.json(), qos=args.qos, wait=True)
-            if not args.no_sleep:
-                time.sleep(args.interval_s)
-    finally:
-        if client is not None:
-                client.close()
+    publish_messages(args, simulator.messages())
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Publish a demo reversing rolling-mill cycle")
-    parser.add_argument("--host", default="localhost")
-    parser.add_argument("--port", type=int, default=1883)
-    parser.add_argument("--qos", type=int, choices=(0, 1, 2), default=1)
-    parser.add_argument("--client-id", default="rolling-mill-simulator")
-    parser.add_argument("--username")
-    parser.add_argument("--password")
+    parser = publisher_parser("Publish a demo reversing rolling-mill cycle", "rolling-mill-simulator")
     parser.add_argument("--products", type=int, default=3)
     parser.add_argument(
         "--product-id", help="Fixed ID for one product; numbered prefix for multiple products",
@@ -288,8 +271,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--interval-s", type=float, default=0.25)
     parser.add_argument("--reverse-distance-m", type=float, default=1.5)
     parser.add_argument("--seed", type=int, help="Reproduce IDs and process noise")
-    parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--no-sleep", action="store_true")
     return parser.parse_args()
 
 

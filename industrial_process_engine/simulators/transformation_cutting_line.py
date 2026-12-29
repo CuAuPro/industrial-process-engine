@@ -6,7 +6,7 @@ import time
 from dataclasses import dataclass
 from typing import Iterator
 
-from .common import PublishedMessage, mqtt_client
+from .common import PublishedMessage, publish_messages, publisher_parser
 
 PROCESS_TOPIC = "demo/cutting/process"
 ENTER_TOPIC = "demo/cutting/product/enter"
@@ -72,34 +72,14 @@ def publish(args: argparse.Namespace) -> None:
     simulator = TransformationCuttingLineSimulator(Settings(
         args.children, args.interval_s, args.seed,
     ))
-    client = None if args.dry_run else mqtt_client(args)
-    try:
-        for message in simulator.messages():
-            if client is None:
-                print(message.topic, message.json())
-            else:
-                payload = {**message.payload, "Timestamp": time.time_ns() // 1_000_000}
-                client.publish(message.topic, PublishedMessage(message.topic, payload).json(), qos=args.qos, wait=True)
-            if not args.no_sleep:
-                time.sleep(args.interval_s)
-    finally:
-        if client is not None:
-                client.close()
+    publish_messages(args, simulator.messages(), timestamp="flat")
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Publish a transformation cutting-line run")
-    parser.add_argument("--host", default="localhost")
-    parser.add_argument("--port", type=int, default=1883)
-    parser.add_argument("--qos", type=int, choices=(0, 1, 2), default=1)
-    parser.add_argument("--client-id", default="transformation-cutting-line-simulator")
-    parser.add_argument("--username")
-    parser.add_argument("--password")
+    parser = publisher_parser("Publish a transformation cutting-line run", "transformation-cutting-line-simulator")
     parser.add_argument("--children", type=int, default=3)
     parser.add_argument("--interval-s", type=float, default=0.5)
     parser.add_argument("--seed", type=int)
-    parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--no-sleep", action="store_true")
     return parser.parse_args()
 
 

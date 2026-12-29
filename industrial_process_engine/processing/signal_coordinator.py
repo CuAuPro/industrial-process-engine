@@ -52,8 +52,12 @@ class SignalAggregationCoordinator:
                 },
             },
         )
-        derived_variables = self._spatial_derived_variables()
-        aggregation_variables = [*config.aggregation_variables, *derived_variables]
+        self._reset_aggregators()
+        self.consumption = ConsumptionAllocator(config.process_id, consumption_metrics)
+
+    def _reset_aggregators(self) -> None:
+        config = self.config
+        aggregation_variables = [*config.aggregation_variables, *self._spatial_derived_variables()]
         self._validate_output_variables("product_data", aggregation_variables, config.aggregation.enabled)
         self.aggregator = (
             Aggregator(
@@ -72,7 +76,6 @@ class SignalAggregationCoordinator:
                 stale_overrides=self.derived_signals.stale_overrides,
             ) if time_stream.enabled else None
         )
-        self.consumption = ConsumptionAllocator(config.process_id, consumption_metrics)
 
     @staticmethod
     def _validate_output_variables(name: str, variables: list[Any], enabled: bool) -> None:
@@ -144,33 +147,32 @@ class SignalAggregationCoordinator:
         )
 
     def _apply_snapshot(self, snapshot: SignalBatch) -> None:
-        if self.tracking.spatial_enabled and self.tracking.transport is not None:
-            movement = self.tracking.transport.process_group(
-                snapshot.timestamp_ms, snapshot.updates, self.signal_state,
-                force_fallback=bool(self.lifecycle.current_product is None and self.tracking.spatial_aggregator and any(
-                    product.exit_coordinate_m is not None
-                    for product in self.tracking.spatial_aggregator.products.values()
-                )),
-            )
-            if movement:
-                self.tracking._apply_spatial_movement(movement)
-        self._apply_signal_values(snapshot.updates)
-        derived = self.derived_signals.evaluate(self.signal_state, snapshot.timestamp_ms)
-        self._apply_signal_values(derived)
-        changed_signals = {update.name for update in (*snapshot.updates, *derived)}
-        changed_fields = self.lifecycle.product_fields.project_inputs(
-            self.lifecycle.current_products, self.signal_state, changed_signals, snapshot.timestamp_ms,
-        )
-        self.lifecycle._evaluate_product_fields(
-            snapshot.timestamp_ms, changed_fields=changed_fields,
-            changed_signals=changed_signals,
-        )
+        self.tracking._advance_spatial_to(snapshot.timestamp_ms, snapshot.updates)
+        self._update_live_signals(snapshot.updates, snapshot.timestamp_ms)
         for error in snapshot.errors:
             self.store.log_event(
                 snapshot.timestamp_ms, self.config.process_id, "OPCUA_READ_WARNING", error[:500],
                 self.lifecycle.current_product.product_id if self.lifecycle.current_product else None,
                 self.lifecycle.current_product.run_id if self.lifecycle.current_product else None,
             )
+
+    def _update_live_signals(
+        self, updates: list[SignalUpdate] | tuple[SignalUpdate, ...], timestamp_ms: int,
+        *, track_consumption: bool = False,
+    ) -> set[str]:
+        self._apply_signal_values(updates)
+        derived = self.derived_signals.evaluate(self.signal_state, timestamp_ms)
+        self._apply_signal_values(derived)
+        if track_consumption:
+            self._advance_consumption(timestamp_ms, "SOURCE_UPDATE")
+        changed_signals = {update.name for update in (*updates, *derived)}
+        changed_fields = self.lifecycle.product_fields.project_inputs(
+            self.lifecycle.current_products, self.signal_state, changed_signals, timestamp_ms,
+        )
+        self.lifecycle._evaluate_product_fields(
+            timestamp_ms, changed_fields=changed_fields, changed_signals=changed_signals,
+        )
+        return changed_signals
 
     def _apply_signal_values(self, updates: list[SignalUpdate] | tuple[SignalUpdate, ...]) -> None:
         for update in updates:
@@ -240,30 +242,9 @@ class SignalAggregationCoordinator:
             self.durable_signal_names.add(self.config.position.segment_signal)
 
     def reset(self) -> None:
-        variables = [
-            *self.config.aggregation_variables, *self._spatial_derived_variables(),
-        ]
-        time_stream = self.config.streams.process_data_time
-        time_variables = [
-            *self.config.process_time_variables,
-            *self.derived_signals.process_time_variables,
-        ]
         self.signal_state.clear()
         self.observed_signals.clear()
-        self.aggregator = (
-            Aggregator(
-                self.config.process_id, variables, self.config.aggregation.mode,
-                self.config.aggregation.interval, self.config.aggregation.stale_after_ms,
-                stale_overrides=self.derived_signals.stale_overrides,
-            ) if self.config.aggregation.enabled else NullProductAggregator()
-        )
-        self.process_time_aggregator = (
-            ProcessTimeAggregator(
-                self.config.process_id, time_variables, time_stream.interval_s or 1.0,
-                time_stream.stale_after_ms, time_stream.when, time_stream.hold_after_s,
-                stale_overrides=self.derived_signals.stale_overrides,
-            ) if time_stream.enabled else None
-        )
+        self._reset_aggregators()
         self.consumption = ConsumptionAllocator(self.config.process_id, self.consumption.metrics)
 
     def restore(self, payload: dict[str, Any]) -> None:

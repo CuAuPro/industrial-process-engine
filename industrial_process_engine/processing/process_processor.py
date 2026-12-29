@@ -106,10 +106,6 @@ class ProcessProcessor:
             self.lifecycle._event(item)
 
     @property
-    def model_controller(self):
-        return self.lifecycle.model_controller
-
-    @property
     def service_state(self):
         return self.lifecycle.service_state
 
@@ -244,16 +240,7 @@ class ProcessProcessor:
         if reset_candidate is not None and not self.lifecycle._recovery_pending:
             reset_update, initial_baseline = reset_candidate
         if self.tracking.spatial_enabled:
-            assert self.tracking.transport is not None
-            movement = self.tracking.transport.process_group(
-                batch.timestamp_ms, accepted, self.signals.signal_state,
-                force_fallback=bool(self.lifecycle.current_product is None and self.tracking.spatial_aggregator and any(
-                    product.exit_coordinate_m is not None
-                    for product in self.tracking.spatial_aggregator.products.values()
-                )),
-            )
-            if movement:
-                self.tracking._apply_spatial_movement(movement)
+            self.tracking._advance_spatial_to(batch.timestamp_ms, accepted)
             if reset_candidate is not None and not self.lifecycle._recovery_pending:
                 if self.tracking._uses_segment_reset():
                     self.tracking._register_segment_reset(reset_update, initial_baseline)
@@ -300,17 +287,8 @@ class ProcessProcessor:
                                 self.lifecycle.current_product.run_id,
                             )
 
-        self.signals._apply_signal_values(accepted)
-        derived = self.signals.derived_signals.evaluate(self.signals.signal_state, batch.timestamp_ms)
-        self.signals._apply_signal_values(derived)
-        self.signals._advance_consumption(batch.timestamp_ms, "SOURCE_UPDATE")
-        changed_signals = {update.name for update in (*accepted, *derived)}
-        changed_fields = self.lifecycle.product_fields.project_inputs(
-            self.lifecycle.current_products, self.signals.signal_state, changed_signals, batch.timestamp_ms,
-        )
-        self.lifecycle._evaluate_product_fields(
-            batch.timestamp_ms, changed_fields=changed_fields,
-            changed_signals=changed_signals,
+        changed_signals = self.signals._update_live_signals(
+            accepted, batch.timestamp_ms, track_consumption=True,
         )
         for error in batch.errors:
             self.store.log_event(

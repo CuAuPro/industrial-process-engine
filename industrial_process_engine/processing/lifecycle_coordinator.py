@@ -7,14 +7,13 @@ from typing import Any, Callable, Mapping
 from industrial_process_engine.config import AppConfig
 from industrial_process_engine.domain import (
     CommandType, ControlCommand, EventType, ProcessContext, ProcessProduct,
-    ProductContext, ProductFieldValue, ProductState, ProcessEvent, ServiceState, SignalBatch, SignalValue,
+    ProductContext, ProductFieldValue, ProductState, ProcessEvent, ServiceState, SignalBatch, SignalValue, WindowRecord,
 )
 from industrial_process_engine.storage.sqlite import SQLiteStore
 from industrial_process_engine.input.opcua_client import OpcUaClient
 from industrial_process_engine.hooks import HookServices, ProcessHooks, ProcessStartPreparation
 from .lifecycle_rules import LifecycleRuleEvaluator
 from .product_fields import ProductField, ProductFieldEngine, ProductSummaryContext
-from .models import create_model_controller
 
 log = logging.getLogger("industrial_process_engine.processing.process_processor")
 
@@ -49,7 +48,6 @@ class LifecycleCoordinator:
         if config.lifecycle.source != "script" and lifecycle_policy is not None:
             raise ValueError("lifecycle_policy requires lifecycle.source: script")
         self.lifecycle_policy = lifecycle_policy
-        self.model_controller = create_model_controller(config.process)
         self.active_run_id: str | None = None
         self.active_start_ts: int | None = None
         self.service_state = ServiceState.STARTING
@@ -155,7 +153,7 @@ class LifecycleCoordinator:
                 product_id = self.current_product.product_id
                 run_id = self.current_product.run_id
                 reason = "Live process reported no active product after restart"
-                self.store.fail_product(self.config.process_id, run_id, ProductState.ERROR, event.timestamp_ms, reason)
+                self.store.fail_process(self.config.process_id, run_id, ProductState.ERROR, event.timestamp_ms, reason)
                 self.store.log_event(
                     event.timestamp_ms, self.config.process_id, "PROCESS_ERROR", reason, product_id, run_id,
                 )
@@ -354,54 +352,15 @@ class LifecycleCoordinator:
     def _enter_product(self, event: ProcessEvent, product_id: str) -> None:
         owned_run_id = self.active_run_id
         try:
-            parents = self.model_controller.validate_enter(
-                product_id, event.parent_product_ids, len(self.current_products),
-                lambda parent: bool(
-                    owned_run_id is not None
-                    and self.store.product_exists(
-                        self.config.process_id, owned_run_id, parent,
-                    )
-                ), run_active=self.active_run_id is not None,
-            )
+            parents = self._validate_product_enter(product_id, event.parent_product_ids)
         except ValueError as error:
             self._reject_product_event(event, str(error))
             return
         if product_id in self.participant_ids:
             self._reject_product_event(event, "Product is already active or already participated in this run")
             return
-        if not self.current_product and owned_run_id is not None:
-            product = ProductContext(
-                owned_run_id, product_id, event.timestamp_ms,
-            )
-            try:
-                preparation = self.hooks.before_product_enter(
-                    event, product_id, self.hook_services,
-                )
-                values = {**event.context, **dict(preparation.context)}
-                self.product_fields.validate_assignments(values)
-                self.product_fields.initialize(
-                    product, values, self.signals.signal_state, event.timestamp_ms,
-                )
-                self._persist_product(
-                    product, parents, event.timestamp_ms,
-                )
-            except Exception as error:
-                self._reject_product_event(event, f"Invalid product: {error}")
-                return
-            self.current_product = product
-            self.current_products = (product,)
-            self.participant_ids.add(product_id)
-            self.last_lifecycle_timestamp_ms = event.timestamp_ms
-            self.signals.aggregator.start(product.run_id, product_id, event.timestamp_ms)
-            self.store.log_event(
-                event.timestamp_ms, self.config.process_id, "PRODUCT_ENTER",
-                "Product entered processing", product_id, product.run_id,
-            )
-            log.info("Product entered run_id=%s product_id=%s", product.run_id, product_id)
-            self._notify_hook("after_product_enter", product)
-            self.checkpointing.checkpoint(event.timestamp_ms)
-            return
-        if not self.current_product:
+        run_id = self.current_product.run_id if self.current_product else owned_run_id
+        if run_id is None:
             try:
                 preparation = self.hooks.before_product_enter(event, product_id, self.hook_services)
             except Exception as error:
@@ -413,35 +372,64 @@ class LifecycleCoordinator:
                 log.info("Product entered run_id=%s product_id=%s", product.run_id, product_id)
                 self._notify_hook("after_product_enter", product)
             return
-        if self.tracking.spatial_enabled:
+        joining = self.current_product is not None
+        if joining and self.tracking.spatial_enabled:
             self._reject_product_event(
                 event, "A spatial origin already contains an active product; exit it before the next entry",
             )
             return
-        cut = self.signals.aggregator.cut(event.timestamp_ms)
-        if cut:
-            self.signals._persist_windows([cut])
+        if joining:
+            cut = self.signals.aggregator.cut(event.timestamp_ms)
+            if cut:
+                self.signals._persist_windows([cut])
         try:
             preparation = self.hooks.before_product_enter(event, product_id, self.hook_services)
             values = {**event.context, **dict(preparation.context)}
-            self.product_fields.validate_assignments(values)
-            product = ProductContext(self.current_product.run_id, product_id, event.timestamp_ms)
+            product = ProductContext(run_id, product_id, event.timestamp_ms)
             self.product_fields.initialize(product, values, self.signals.signal_state, event.timestamp_ms)
             self._persist_product(
                 product, parents, event.timestamp_ms,
             )
         except Exception as error:
-            self._reject_product_event(event, f"Invalid product fields: {error}")
+            message = "Invalid product fields" if joining else "Invalid product"
+            self._reject_product_event(event, f"{message}: {error}")
             return
         self.current_products = (*self.current_products, product)
         self.participant_ids.add(product_id)
         self.last_lifecycle_timestamp_ms = event.timestamp_ms
-        self.signals._advance_consumption(event.timestamp_ms, "PRODUCT_ENTER")
-        self.checkpointing.checkpoint(event.timestamp_ms)
+        if joining:
+            self.signals._advance_consumption(event.timestamp_ms, "PRODUCT_ENTER")
+            self.checkpointing.checkpoint(event.timestamp_ms)
+        else:
+            self.current_product = product
+            self.signals.aggregator.start(run_id, product_id, event.timestamp_ms)
         self.store.log_event(event.timestamp_ms, self.config.process_id, "PRODUCT_ENTER",
                              "Product entered processing", product_id, product.run_id)
         log.info("Product entered run_id=%s product_id=%s", product.run_id, product_id)
         self._notify_hook("after_product_enter", product)
+        if not joining:
+            self.checkpointing.checkpoint(event.timestamp_ms)
+
+    def _validate_product_enter(self, product_id: str, parents: tuple[str, ...]) -> tuple[str, ...]:
+        process = self.config.process
+        if process.membership == "single" and self.current_products:
+            raise ValueError("A single-membership cycle can contain only one active product")
+        run_id = self.active_run_id
+        if process.explicit_run_boundaries and run_id is None:
+            raise ValueError("PROCESS_START is required before PRODUCT_ENTER")
+        if process.model != "transformation":
+            if parents:
+                raise ValueError("parent_product_ids require a transformation process")
+            return ()
+        if len(parents) != len(set(parents)):
+            raise ValueError("Duplicate parent_product_ids are not allowed")
+        if product_id in parents:
+            raise ValueError("A product cannot be its own parent")
+        assert run_id is not None
+        missing = [parent for parent in parents if not self.store.product_exists(process.id, run_id, parent)]
+        if missing:
+            raise ValueError(f"Unknown parent products in current run: {missing}")
+        return parents
 
     def _update_product(self, event: ProcessEvent, product_id: str) -> None:
         product = next((p for p in self.current_products if p.product_id == product_id), None)
@@ -494,39 +482,28 @@ class LifecycleCoordinator:
                     return
             self._reject_product_event(event, "Unknown or inactive product")
             return
-        if self.tracking.spatial_enabled:
-            if aborted:
-                self._abort_product(ProcessEvent(
-                    EventType.PROCESS_ABORT, event.timestamp_ms, product_id,
-                    event.context, event.source,
-                ))
-                return
-            try:
-                preparation = self.hooks.before_product_exit(event, product, self.hook_services)
-                self.product_fields.assign(product, preparation.context, event.timestamp_ms)
-            except Exception as error:
-                self.store.log_event(
-                    event.timestamp_ms, self.config.process_id, "PRODUCT_EXIT_HOOK_FAILED",
-                    str(error)[:500], product_id, product.run_id,
-                )
-            self._begin_spatial_drain(event.timestamp_ms, "PRODUCT_EXIT")
-            log.info("Product exited origin run_id=%s product_id=%s", product.run_id, product_id)
-            self._notify_hook("after_product_exit", product, event.timestamp_ms, str(event.event_type))
+        if self.tracking.spatial_enabled and aborted:
+            self._abort_product(ProcessEvent(
+                EventType.PROCESS_ABORT, event.timestamp_ms, product_id, event.context, event.source,
+            ))
             return
-        cut = self.signals.aggregator.cut(event.timestamp_ms)
-        if cut:
-            self.signals._persist_windows([cut])
+        if not self.tracking.spatial_enabled:
+            cut = self.signals.aggregator.cut(event.timestamp_ms)
+            if cut:
+                self.signals._persist_windows([cut])
         try:
             preparation = self.hooks.before_product_exit(event, product, self.hook_services)
             self.product_fields.assign(product, preparation.context, event.timestamp_ms)
         except Exception as error:
             self.store.log_event(event.timestamp_ms, self.config.process_id, "PRODUCT_EXIT_HOOK_FAILED",
                                  str(error)[:500], product_id, product.run_id)
+        if self.tracking.spatial_enabled:
+            self._begin_spatial_drain(event.timestamp_ms, "PRODUCT_EXIT")
+            log.info("Product exited origin run_id=%s product_id=%s", product.run_id, product_id)
+            self._notify_hook("after_product_exit", product, event.timestamp_ms, str(event.event_type))
+            return
         self.signals._advance_consumption(event.timestamp_ms, "PRODUCT_ABORT" if aborted else "PRODUCT_EXIT")
-        windows = tuple(self.store.windows_for_product(self.config.process_id, product.run_id, product_id))
-        summary, errors = self.product_fields.calculate_summary(ProductSummaryContext(
-            product=product, end_ts=event.timestamp_ms, windows=windows, products=self.current_products,
-        ))
+        summary, errors = self._calculate_summary(product, event.timestamp_ms, self.current_products)
         state = ProductState.ABORTED if aborted else ProductState.COMPLETE
         self.store.finalize_product(self.config.process_id, product.run_id, product_id, event.timestamp_ms,
                                     summary, state, "Lifecycle abort" if aborted else None)
@@ -548,7 +525,7 @@ class LifecycleCoordinator:
             self.signals._advance_consumption(event.timestamp_ms, "MEMBERSHIP_CHANGED")
             self.checkpointing.checkpoint(event.timestamp_ms)
             return
-        if not self.model_controller.close_on_last_product_exit:
+        if self.config.process.explicit_run_boundaries:
             self.current_product = None
             self.current_products = ()
             self.signals.aggregator.run_id = None
@@ -644,10 +621,13 @@ class LifecycleCoordinator:
             )
             log.warning("Rejected spatial process start with multiple products: %s", product_ids)
             return
+        common_context = {**event.context, **preparation.context}
+        product_contexts = [{**common_context, **product.context} for product in configured_products]
         try:
             self.product_fields.validate_assignments(preparation.context)
-            for product in configured_products:
+            for product, values in zip(configured_products, product_contexts, strict=True):
                 self.product_fields.validate_assignments(product.context)
+                self.product_fields.validate_assignments(values)
         except (TypeError, ValueError, ArithmeticError) as error:
             self.store.log_event(
                 event.timestamp_ms, self.config.process_id, "PROCESS_START_REJECTED",
@@ -692,17 +672,14 @@ class LifecycleCoordinator:
         if snapshot is not None:
             self.signals._apply_snapshot(snapshot)
         run_id = self.run_id_factory(event.timestamp_ms)
-        common_context = dict(event.context)
-        common_context.update(preparation.context)
         contexts_list: list[ProductContext] = []
         try:
-            for product_id, product in zip(product_ids, configured_products, strict=True):
+            for product_id, values in zip(product_ids, product_contexts, strict=True):
                 context = ProductContext(
                     run_id=run_id, product_id=product_id, start_ts=event.timestamp_ms,
                 )
                 self.product_fields.initialize(
-                    context, {**common_context, **dict(product.context)},
-                    self.signals.signal_state, event.timestamp_ms,
+                    context, values, self.signals.signal_state, event.timestamp_ms,
                 )
                 contexts_list.append(context)
         except (TypeError, ValueError, ArithmeticError) as error:
@@ -713,35 +690,25 @@ class LifecycleCoordinator:
             log.warning("Rejected process start: invalid product fields: %s", error)
             return
         contexts = tuple(contexts_list)
+        provisional = (
+            provisional_product_id is not None
+            and len(contexts) == 1
+            and contexts[0].product_id == provisional_product_id
+        )
         try:
             self.store.start_products(
                 self.config.process_id, contexts,
-                sync_blocked=bool(
-                    provisional_product_id is not None
-                    and len(contexts) == 1
-                    and contexts[0].product_id == provisional_product_id
-                ),
-                start_mode=(
-                    "startup_partial" if event.source == "startup" else "normal"
-                ),
+                sync_blocked=provisional,
+                start_mode="startup_partial" if event.source == "startup" else "normal",
             )
         except Exception:
             self.service_state = ServiceState.ERROR
             raise
         self.current_products = contexts
         self.current_product = contexts[0]
-        if (
-            provisional_product_id is not None
-            and len(contexts) == 1
-            and contexts[0].product_id == provisional_product_id
-        ):
-            self.provisional_run_id = run_id
-            self.provisional_product_id = provisional_product_id
-            self.late_binding_timeout_reported = False
-        else:
-            self.provisional_run_id = None
-            self.provisional_product_id = None
-            self.late_binding_timeout_reported = False
+        self.provisional_run_id = run_id if provisional else None
+        self.provisional_product_id = provisional_product_id if provisional else None
+        self.late_binding_timeout_reported = False
         if self.tracking.spatial_enabled:
             self.spatial_contexts[run_id] = contexts
         self.participant_ids = set(product_ids)
@@ -798,17 +765,11 @@ class LifecycleCoordinator:
         partials = self.signals._windows_for_products(partial) if partial else ()
         summaries: dict[str, dict[str, Any | None]] = {}
         summary_errors: list[tuple[str, str]] = []
+        partial_by_product = {record.product_id: record for record in partials}
         for product in products:
-            existing = self.store.windows_for_product(
-                self.config.process_id, run_id, product.product_id,
+            values, errors = self._calculate_summary(
+                product, timestamp_ms, products, partial_by_product.get(product.product_id),
             )
-            product_partial = next(
-                (record for record in partials if record.product_id == product.product_id), None,
-            )
-            windows = tuple([*existing, *([self.signals._window_mapping(product_partial)] if product_partial else [])])
-            values, errors = self.product_fields.calculate_summary(ProductSummaryContext(
-                product=product, end_ts=timestamp_ms, windows=windows, products=products,
-            ))
             summaries[product.product_id] = values
             summary_errors.extend((product.product_id, error) for error in errors)
         self.store.complete_process(
@@ -832,6 +793,19 @@ class LifecycleCoordinator:
             "after_process_end", self._hook_process(), timestamp_ms, reason,
         )
         self._clear_product()
+
+    def _calculate_summary(
+        self, product: ProductContext, end_ts: int, products: tuple[ProductContext, ...],
+        partial: WindowRecord | None = None,
+    ) -> tuple[dict[str, Any | None], list[str]]:
+        windows = []
+        if self.product_fields.summaries:
+            windows = self.store.windows_for_product(self.config.process_id, product.run_id, product.product_id)
+            if partial is not None:
+                windows.append(self.signals._window_mapping(partial))
+        return self.product_fields.calculate_summary(ProductSummaryContext(
+            product=product, end_ts=end_ts, windows=tuple(windows), products=products,
+        ))
 
     def _prepare_process_end(self, timestamp_ms: int, reason: str) -> None:
         assert self.current_product is not None
@@ -1047,7 +1021,7 @@ class LifecycleCoordinator:
         self.service_state = state
 
     def _run_event(self, event: ProcessEvent) -> bool:
-        if not self.model_controller.explicit_run_boundaries:
+        if not self.config.process.explicit_run_boundaries:
             return False
         if event.event_type == EventType.PROCESS_START:
             self._start_run(event)
@@ -1108,7 +1082,6 @@ class LifecycleCoordinator:
 
     def reset(self) -> None:
         self.spatial_contexts.clear()
-        self.model_controller = create_model_controller(self.config.process)
         self.rules = LifecycleRuleEvaluator(self.config.lifecycle.rules if self.lifecycle_policy is None else [])
         self._recovery_pending = False
         self.pending_product_id = None
@@ -1285,13 +1258,7 @@ class LifecycleCoordinator:
         products = self.spatial_contexts.get(run_id, ())
         summaries: dict[str, dict[str, Any | None]] = {}
         for product in products:
-            windows = tuple(self.store.windows_for_product(
-                self.config.process_id, run_id, product.product_id,
-            ))
-            values, errors = self.product_fields.calculate_summary(ProductSummaryContext(
-                product=product, end_ts=product_state.end_ts or drained_ts,
-                windows=windows, products=products,
-            ))
+            values, errors = self._calculate_summary(product, product_state.end_ts or drained_ts, products)
             summaries[product.product_id] = values
             for error in errors:
                 self.store.log_event(
@@ -1311,7 +1278,7 @@ class LifecycleCoordinator:
     def _persist_product(
         self, product: ProductContext, parents: tuple[str, ...], timestamp_ms: int,
     ) -> None:
-        if self.model_controller.genealogy:
+        if self.config.process.model == "transformation":
             self.store.start_product_with_relations(self.config.process_id, product, parents, timestamp_ms)
         else:
             self.store.start_product(self.config.process_id, product)

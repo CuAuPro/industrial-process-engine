@@ -228,8 +228,8 @@ def test_new_start_creates_distinct_run_for_same_product_id(config_factory):
 
     runs = store.list_products(product_id="REWORK")
     assert {run["run_id"] for run in runs} == {"RUN001", "RUN002"}
-    assert store.get_product("TEST_LINE", "RUN001", False)["state"] == "COMPLETE"
-    assert store.get_product("TEST_LINE", "RUN002", False)["state"] == "ACTIVE"
+    assert store.products_for_run("TEST_LINE", "RUN001")[0]["state"] == "COMPLETE"
+    assert store.products_for_run("TEST_LINE", "RUN002")[0]["state"] == "ACTIVE"
     assert processor.current_product and processor.current_product.run_id == "RUN002"
     start_events = [event for event in store.list_events() if event["event_type"] == "PROCESS_START"]
     assert {event["run_id"] for event in start_events} == {"RUN001", "RUN002"}

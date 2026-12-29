@@ -143,7 +143,7 @@ def test_product_change_rolls_over_immediately_and_reset_rebases_segment_one(con
     processor.handle(SignalBatch((
         update("product_id", "NEW", 5), update("pass_no", 1, 5),
     ), 5, "mqtt"))
-    assert store.get_product("TEST_LINE", old_run, False)["state"] == "COMPLETE"
+    assert store.products_for_run("TEST_LINE", old_run)[0]["state"] == "COMPLETE"
     assert processor.current_product.product_id == "NEW"
     assert processor.aggregator.segment_no == 1
     assert processor.product_rebase_pending is True

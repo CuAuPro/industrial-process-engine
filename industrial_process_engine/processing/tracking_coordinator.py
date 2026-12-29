@@ -37,47 +37,27 @@ class TrackingCoordinator:
         self.store = store
         self._now = clock
         self.signals = signals
-        self.position = (
-            PositionTracker(config.position, config.speed_unit, config.signal_stale_overrides)
-            if config.position is not None else None
-        )
         self.spatial_enabled = bool(
             config.aggregation.enabled and config.aggregation.mode == "distance" and config.spatial is not None
         )
-        self.transport = (
-            GlobalTransportTracker(config.position, config.speed_unit, config.signal_stale_overrides)
-            if self.spatial_enabled and config.position is not None else None
-        )
-        aggregation_variables = [*config.aggregation_variables, *signals._spatial_derived_variables()]
-        self.spatial_aggregator = (
-            SpatialDistanceAggregator(
-                config.process_id, aggregation_variables, config.aggregation.interval,
-                config.aggregation.stale_after_ms,
-                config.spatial.line_length_m,
-                stale_overrides=self.signals.derived_signals.stale_overrides,
-            ) if self.spatial_enabled else None
-        )
-        self.spatial_drain_last_ts: int | None = None
-        self.position_reset_timestamp_ms: int | None = None
-        self.pending_segment_signal_timestamp_ms: int | None = None
-        self.pending_segment_signal_value: Any | None = None
-        self.segment_signal_initialized = False
-        self.last_segment_signal_value: Any | None = None
-        self.pending_segment_reset_timestamp_ms: int | None = None
-        self.pending_segment_reset_value: float | None = None
-        self.segment_rebase_pending = False
-        self.product_rebase_pending = False
-        self.last_direct_reset_timestamp_ms: int | None = None
         self.used_segment_numbers: set[int] = set()
+        self.reset()
 
-    def _advance_spatial_to(self, timestamp_ms: int) -> None:
+    def _advance_spatial_to(
+        self, timestamp_ms: int, updates: list[SignalUpdate] | tuple[SignalUpdate, ...] | None = None,
+    ) -> None:
         if not self.spatial_enabled or self.transport is None:
             return
         draining = bool(self.lifecycle.current_product is None and self.spatial_aggregator and any(
             product.exit_coordinate_m is not None
             for product in self.spatial_aggregator.products.values()
         ))
-        movement = self.transport.advance_to(timestamp_ms, force_fallback=draining)
+        if updates is None:
+            movement = self.transport.advance_to(timestamp_ms, force_fallback=draining)
+        else:
+            movement = self.transport.process_group(
+                timestamp_ms, updates, self.signals.signal_state, force_fallback=draining,
+            )
         if movement:
             self._apply_spatial_movement(movement)
 
@@ -495,34 +475,31 @@ class TrackingCoordinator:
         self.checkpointing.checkpoint(timestamp_ms)
 
     def reset(self) -> None:
-        self.position = (
-            PositionTracker(self.config.position, self.config.speed_unit, self.config.signal_stale_overrides)
-            if self.config.position is not None else None
-        )
+        config = self.config
+        position = config.position
+        self.position = PositionTracker(position, config.speed_unit, config.signal_stale_overrides) if position else None
+        self.transport: GlobalTransportTracker | None = None
+        self.spatial_aggregator: SpatialDistanceAggregator | None = None
         if self.spatial_enabled:
-            assert self.config.position is not None
-            variables = [*self.config.aggregation_variables, *self.signals._spatial_derived_variables()]
-            self.transport = GlobalTransportTracker(
-                self.config.position, self.config.speed_unit,
-                self.config.signal_stale_overrides,
-            )
+            assert position is not None and config.spatial is not None
+            variables = [*config.aggregation_variables, *self.signals._spatial_derived_variables()]
+            self.transport = GlobalTransportTracker(position, config.speed_unit, config.signal_stale_overrides)
             self.spatial_aggregator = SpatialDistanceAggregator(
-                self.config.process_id, variables, self.config.aggregation.interval,
-                self.config.aggregation.stale_after_ms,
-                self.config.spatial.line_length_m,
+                config.process_id, variables, config.aggregation.interval,
+                config.aggregation.stale_after_ms, config.spatial.line_length_m,
                 stale_overrides=self.signals.derived_signals.stale_overrides,
             )
-            self.spatial_drain_last_ts = None
-        self.position_reset_timestamp_ms = None
-        self.pending_segment_signal_timestamp_ms = None
-        self.pending_segment_signal_value = None
+        self.spatial_drain_last_ts: int | None = None
+        self.position_reset_timestamp_ms: int | None = None
+        self.pending_segment_signal_timestamp_ms: int | None = None
+        self.pending_segment_signal_value: Any | None = None
         self.segment_signal_initialized = False
-        self.last_segment_signal_value = None
-        self.pending_segment_reset_timestamp_ms = None
-        self.pending_segment_reset_value = None
+        self.last_segment_signal_value: Any | None = None
+        self.pending_segment_reset_timestamp_ms: int | None = None
+        self.pending_segment_reset_value: float | None = None
         self.segment_rebase_pending = False
         self.product_rebase_pending = False
-        self.last_direct_reset_timestamp_ms = None
+        self.last_direct_reset_timestamp_ms: int | None = None
         self.used_segment_numbers.clear()
 
     def restore(self, payload: dict[str, Any]) -> None:

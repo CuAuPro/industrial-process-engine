@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Iterator, Literal
 from industrial_process_engine import DerivedSignalRegistry, DerivedSignalResult, ProductFieldRegistry
 
-from .common import PublishedMessage, mqtt_client
+from .common import PublishedMessage, publish_messages, publisher_parser
 from .consumption_metrics import furnace_consumption_metrics
 
 consumption_metrics = furnace_consumption_metrics
@@ -270,32 +270,11 @@ def publish(args: argparse.Namespace) -> None:
         product_id=args.product_id,
         seed=args.seed,
     ))
-    client = None if args.dry_run else mqtt_client(args)
-    previous_timestamp_ms: int | None = None
-    try:
-        for message in simulator.messages():
-            assert message.timestamp_ms is not None
-            current_timestamp_ms = message.timestamp_ms
-            if not args.no_sleep and previous_timestamp_ms is not None:
-                time.sleep(max(0.0, (current_timestamp_ms - previous_timestamp_ms) / 1000.0))
-            if client is None:
-                print(message.topic, message.json())
-            else:
-                client.publish(message.topic, message.json(), qos=args.qos, wait=True)
-            previous_timestamp_ms = current_timestamp_ms
-    finally:
-        if client is not None:
-                client.close()
+    publish_messages(args, simulator.messages(), pace_by_timestamp=True)
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Publish a batch or pusher furnace cycle")
-    parser.add_argument("--host", default="localhost")
-    parser.add_argument("--port", type=int, default=1883)
-    parser.add_argument("--qos", type=int, choices=(0, 1, 2), default=1)
-    parser.add_argument("--client-id", default="furnace-simulator")
-    parser.add_argument("--username")
-    parser.add_argument("--password")
+    parser = publisher_parser("Publish a batch or pusher furnace cycle", "furnace-simulator")
     parser.add_argument("--mode", choices=("batch", "pusher"), default="batch")
     parser.add_argument("--batch-size", type=int, default=3)
     parser.add_argument("--batch-cycles", type=int, default=1)
@@ -312,8 +291,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--interval-s", type=float, default=0.5)
     parser.add_argument("--product-id", help="Fixed ID or numbered prefix")
     parser.add_argument("--seed", type=int, help="Reproduce generated product IDs")
-    parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--no-sleep", action="store_true")
     return parser.parse_args()
 
 

@@ -22,7 +22,7 @@ def add_completed_run(store, process_id, run_id, end_ts, sync_state):
         values={"temperature": 800},
         quality=WindowQuality.GOOD,
     ))
-    store.complete_product(process_id, run_id, end_ts, None, {})
+    store.complete_process(process_id, run_id, end_ts, (), {run_id: {}})
     store.set_sync_state(process_id, run_id, sync_state)
 
 
@@ -49,11 +49,12 @@ def test_retention_only_removes_expired_synced_products_and_old_events(config_fa
     products, windows, events = store.apply_retention("TEST_LINE", 5_000, 5_000)
 
     assert (products, windows, events) == (1, 1, 1)
-    assert store.get_product("TEST_LINE", "OLD_SYNCED", False) is None
-    assert store.get_product("TEST_LINE", "RECENT_SYNCED", False) is not None
-    assert store.get_product("TEST_LINE", "OLD_PENDING", False)["sync_state"] == "PENDING"
-    assert store.get_product("TEST_LINE", "OLD_FAILED", False)["sync_state"] == "FAILED"
-    assert store.get_product("TEST_LINE", "ACTIVE", False)["state"] == ProductState.ACTIVE
+    assert store.products_for_run("TEST_LINE", "OLD_SYNCED") == []
+    assert store.get_process("TEST_LINE", "OLD_SYNCED", include_windows=False) is None
+    assert store.products_for_run("TEST_LINE", "RECENT_SYNCED")
+    assert store.products_for_run("TEST_LINE", "OLD_PENDING")[0]["sync_state"] == "PENDING"
+    assert store.products_for_run("TEST_LINE", "OLD_FAILED")[0]["sync_state"] == "FAILED"
+    assert store.products_for_run("TEST_LINE", "ACTIVE")[0]["state"] == ProductState.ACTIVE
     with store.connection() as db:
         assert db.execute(
             "SELECT count(*) FROM event_log WHERE process_id='TEST_LINE' AND event_type='OLD'"

@@ -112,6 +112,22 @@ def test_policy_must_be_callable(config_factory):
         )
 
 
+def test_invalid_rollover_context_preserves_active_run(config_factory):
+    def policy(context):
+        lot = context.signals["product_id"].value
+        fields = {"unregistered": 1} if lot == "B" else {}
+        return (ProcessEvent(EventType.PROCESS_START, context.timestamp_ms, lot, fields),)
+
+    engine = runtime(config_factory, policy)
+    engine.processor.handle(batch(1000))
+    active = engine.processor.current_product
+    engine.processor.handle(batch(2000, "B"))
+
+    assert engine.processor.current_product is active
+    assert engine.store.get_process(engine.config.process_id, active.run_id)["state"] == "ACTIVE"
+    assert any(event["event_type"] == "PROCESS_START_REJECTED" for event in engine.store.list_events())
+
+
 def test_broker_free_yaml_and_script_lot_replay_are_equivalent():
     from industrial_process_engine.simulators.lot_change import main
 

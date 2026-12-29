@@ -157,10 +157,16 @@ class ProcessorStateManager:
                 ),
                 "products": products,
             }
+        model = self.config.process
+        model_details = {
+            "cycle": {"membership": model.membership, "close_run": model.close_run},
+            "continuous": {"material_flow": True, "membership": "multiple", "close_run": "last_product_exit"},
+            "transformation": {"genealogy": True, "close_run": "process_end"},
+        }
         return {
             "process_id": self.config.process_id, "service_state": str(self.lifecycle.service_state),
-            "model": self.config.process.model,
-            "model_details": self.lifecycle.model_controller.status(),
+            "model": model.model,
+            "model_details": model_details[model.model],
             "axis": self.config.aggregation.mode if self.config.aggregation.enabled else None,
             "tracking_status": (
                 str(self.tracking.transport.status) if self.tracking.transport is not None

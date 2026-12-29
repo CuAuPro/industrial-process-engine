@@ -152,27 +152,19 @@ class DerivedSignalEngine:
     @property
     def aggregation_variables(self) -> list[AggregationVariableConfig]:
         return [
-            AggregationVariableConfig(
-                name=output.name or signal.name,
-                source_name=signal.name,
-                spatial_offset_m=signal.spatial_offset_m or 0.0,
-                calculation=output.calculation,
-                output_type=signal.outputs.output_type_for(output),
+            variable for signal in self.derived_signals.values()
+            for variable in signal.outputs.variables_for(
+                signal.name, signal.outputs.product_data, signal.spatial_offset_m or 0.0,
             )
-            for signal in self.derived_signals.values()
-            for output in signal.outputs.product_data
         ]
 
     @property
     def process_time_variables(self) -> list[AggregationVariableConfig]:
         return [
-            AggregationVariableConfig(
-                name=output.name or signal.name, source_name=signal.name,
-                calculation=output.calculation,
-                output_type=signal.outputs.output_type_for(output),
+            variable for signal in self.derived_signals.values()
+            for variable in signal.outputs.variables_for(
+                signal.name, signal.outputs.process_data_time,
             )
-            for signal in self.derived_signals.values()
-            for output in signal.outputs.process_data_time
         ]
 
     def evaluate(

@@ -1,11 +1,42 @@
 import queue
+import sys
 import threading
 import time
 
 import pytest
 
+from industrial_process_engine import run_service
 from industrial_process_engine.domain import CommandType, ControlCommand, SignalBatch, SignalUpdate
 from industrial_process_engine.engine import ProcessEngine
+
+
+def test_service_runner_exits_and_drains_on_restart(config_factory, monkeypatch):
+    engine = ProcessEngine(config_factory(), sqlite_path=config_factory.sqlite_path)
+    exited = threading.Event()
+
+    class Server:
+        def __init__(self, config):
+            assert (config.host, config.port) == ("127.0.0.2", 8090)
+
+        @property
+        def should_exit(self):
+            return exited.is_set()
+
+        @should_exit.setter
+        def should_exit(self, value):
+            assert value is True
+            exited.set()
+
+        def run(self):
+            engine.command(CommandType.RESTART)
+            assert exited.wait(5)
+
+    monkeypatch.setattr("uvicorn.Server", Server)
+    monkeypatch.setattr(sys, "argv", ["main.py", "--log-level", "WARNING"])
+    monkeypatch.setenv("API_HOST", "127.0.0.2")
+    run_service(engine, port=8090)
+    assert not engine._worker.is_alive()
+    assert engine.queue.unfinished_tasks == 0
 
 
 def test_subscription_batches_merge_distinct_tags_but_preserve_repeated_tag_transitions(config_factory, monkeypatch):

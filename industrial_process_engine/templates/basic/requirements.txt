@@ -1,1 +1,1 @@
-industrial-process-engine
+industrial-process-engine>=0.1.3

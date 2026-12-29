@@ -1,5 +1,6 @@
 from industrial_process_engine.lifecycle import LifecycleContext, LifecyclePolicy, SignalSnapshot, ProcessView, ProductView
 from industrial_process_engine.api.app import create_app
+from industrial_process_engine.api.service import run_service
 from industrial_process_engine.config import AppConfig, load_config
 from industrial_process_engine.domain import (
     EventType, LifecycleSnapshot, ProcessContext, ProcessEvent, ProcessProduct,
@@ -26,7 +27,7 @@ from industrial_process_engine.process_view import (
     ValueBinding,
 )
 
-__version__ = "0.1.2"
+__version__ = "0.1.3"
 
 __all__ = [
     "LifecycleContext", "LifecyclePolicy", "SignalSnapshot", "ProcessView", "ProductView",
@@ -39,5 +40,5 @@ __all__ = [
     "SignalBatch",
     "PresentProduct", "PresenceUpdate", "ProcessCatalog", "ProcessOverview", "ProcessSnapshot",
     "ValueBinding",
-    "__version__", "create_app", "load_config", "load_env",
+    "__version__", "create_app", "load_config", "load_env", "run_service",
 ]

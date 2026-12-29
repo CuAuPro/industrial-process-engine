@@ -72,6 +72,10 @@ engine = ProcessEngine(load_config("process.yaml"), sqlite_path="data/process.db
 engine.start()
 ```
 
+For a standalone HTTP service, pass the engine to `run_service(engine)` in
+place of calling `engine.start()`. It serves the API, handles restart
+requests, and drains queued work before shutdown.
+
 ## Quick start with a simulator
 
 Start an MQTT broker on `localhost:1883` and use two terminals. The first command
@@ -126,9 +130,8 @@ sensor locations are tracking/spatial configuration—not a separate processor t
 
 `ProcessProcessor` is the single-writer orchestrator. Its reusable functional components
 are split into `SignalAggregationCoordinator`, `LifecycleCoordinator`,
-`TrackingCoordinator`, and `ProcessorStateManager`. A `CycleModelController`,
-`ContinuousModelController`, or `TransformationModelController` defines model-specific
-membership, run-boundary and genealogy policy. Lifecycle owns run identity and
+`TrackingCoordinator`, and `ProcessorStateManager`. The process model defines
+membership, run boundaries and genealogy rules. Lifecycle owns run identity and
 executes common transitions and persistence. Derived signals, product fields, consumption, storage and
 sync remain independent support modules shared by every strategy.
 
@@ -236,8 +239,9 @@ process:
 
 mqtt:
   enabled: true
-  host: localhost
-  client_id: rolling-mill-engine
+  connection:
+    host: localhost
+    client_id: rolling-mill-engine
   payload_format: value_array
 
 opcua: {enabled: false}

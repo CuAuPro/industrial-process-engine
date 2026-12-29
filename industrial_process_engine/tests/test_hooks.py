@@ -102,7 +102,7 @@ def test_failed_start_hook_preserves_active_product(config_factory):
     processor.handle(ProcessEvent(EventType.PROCESS_START, 3, product_id="NEW"))
 
     assert processor.current_product.run_id == old_run_id
-    assert store.get_product("TEST_LINE", old_run_id, False)["state"] == "ACTIVE"
+    assert store.products_for_run("TEST_LINE", old_run_id)[0]["state"] == "ACTIVE"
     assert any(
         event["event_type"] == "PROCESS_START_HOOK_FAILED"
         for event in store.list_events()

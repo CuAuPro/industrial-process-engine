@@ -4,6 +4,7 @@ import argparse
 import math
 import random
 import time
+from itertools import chain
 from dataclasses import dataclass
 from typing import Iterator
 
@@ -11,7 +12,7 @@ from industrial_process_engine.hooks import ProcessHooks
 from industrial_process_engine.processing.derived_signals import DerivedSignalRegistry
 from industrial_process_engine.processing.product_fields import ProductFieldRegistry
 
-from .common import PublishedMessage, envelope, mqtt_client, retimestamp_value_array
+from .common import PublishedMessage, envelope, publish_messages, publisher_parser
 from .consumption_metrics import continuous_line_consumption_metrics as consumption_metrics
 
 
@@ -167,37 +168,14 @@ def publish(args: argparse.Namespace) -> None:
         product_length_m=args.product_length_m, speed_m_min=args.speed_m_min,
         interval_s=args.interval_s, seed=args.seed,
     ))
-    client = None if args.dry_run else mqtt_client(args)
-    last_live_timestamp_ms = 0
-    try:
-        messages = simulator.messages()
-        if client is not None:
-            from itertools import chain
-            messages = chain(messages, simulator.continuous_scans())
-        for message in messages:
-            if client is None:
-                print(message.topic, message.json())
-            else:
-                last_live_timestamp_ms = max(
-                    last_live_timestamp_ms + 1, time.time_ns() // 1_000_000,
-                )
-                message = retimestamp_value_array(message, last_live_timestamp_ms)
-                client.publish(message.topic, message.json(), qos=args.qos, wait=True)
-            if not args.no_sleep:
-                time.sleep(args.interval_s)
-    finally:
-        if client is not None:
-                client.close()
+    messages = simulator.messages()
+    if not args.dry_run:
+        messages = chain(messages, simulator.continuous_scans())
+    publish_messages(args, messages, timestamp="value_array")
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Publish a demo continuous-line cycle")
-    parser.add_argument("--host", default="localhost")
-    parser.add_argument("--port", type=int, default=1883)
-    parser.add_argument("--qos", type=int, choices=(0, 1, 2), default=1)
-    parser.add_argument("--client-id", default="continuous-line-simulator")
-    parser.add_argument("--username")
-    parser.add_argument("--password")
+    parser = publisher_parser("Publish a demo continuous-line cycle", "continuous-line-simulator")
     parser.add_argument("--products", type=int, default=3)
     parser.add_argument(
         "--product-id", help="Fixed ID for one product; numbered prefix for multiple products",
@@ -206,8 +184,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--speed-m-min", type=float, default=60.0)
     parser.add_argument("--interval-s", type=float, default=0.5)
     parser.add_argument("--seed", type=int, help="Reproduce generated product IDs")
-    parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--no-sleep", action="store_true")
     return parser.parse_args()
 
 
