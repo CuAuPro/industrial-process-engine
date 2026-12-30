@@ -23,6 +23,9 @@ from industrial_process_engine.process_view import (
 SignalType = Literal["float", "int", "bool", "string"]
 OutputType = Literal["double", "int", "long", "symbol", "varchar", "char"]
 AggregationCalculation = Literal["weighted_mean", "first", "last", "min", "max"]
+DEFAULT_OUTPUT_TYPES: dict[SignalType, OutputType] = {
+    "float": "double", "int": "int", "bool": "symbol", "string": "symbol",
+}
 PRODUCT_DATA_COLUMNS = {
     "process_id", "run_id", "product_id", "segment_no", "window_no", "axis", "ts_start", "ts_end",
     "elapsed_start_s", "elapsed_end_s", "position_start_m", "position_end_m", "quality",
@@ -114,27 +117,21 @@ class MappingOutputsConfig(StrictConfigModel):
     product_data: list[StreamOutputConfig] = Field(default_factory=list)
     process_data_time: list[StreamOutputConfig] = Field(default_factory=list)
 
-    @model_validator(mode="after")
-    def validate_output_type(self) -> "MappingOutputsConfig":
-        if any(
-            output.output_type is None and self.output_type is None
-            for output in [*self.product_data, *self.process_data_time]
-        ):
-            raise ValueError("configured outputs require output_type")
-        return self
-
-    def output_type_for(self, output: StreamOutputConfig) -> OutputType:
-        value = output.output_type or self.output_type
-        assert value is not None
-        return value
+    def output_type_for(self, output: StreamOutputConfig, source_type: SignalType) -> OutputType:
+        if explicit := output.output_type or self.output_type:
+            return explicit
+        if output.calculation == "weighted_mean" and source_type == "int":
+            return "double"
+        return DEFAULT_OUTPUT_TYPES[source_type]
 
     def variables_for(
-        self, name: str, outputs: list[StreamOutputConfig], spatial_offset_m: float = 0.0,
+        self, name: str, source_type: SignalType, outputs: list[StreamOutputConfig],
+        spatial_offset_m: float = 0.0,
     ) -> list[AggregationVariableConfig]:
         return [
             AggregationVariableConfig(
                 name=output.name or name, source_name=name, spatial_offset_m=spatial_offset_m,
-                calculation=output.calculation, output_type=self.output_type_for(output),
+                calculation=output.calculation, output_type=self.output_type_for(output, source_type),
             )
             for output in outputs
         ]
@@ -635,7 +632,7 @@ class AppConfig(StrictConfigModel):
             for output in [*mapping.outputs.product_data, *mapping.outputs.process_data_time]:
                 validate_aggregate(
                     mapping.name, mapping.type, output.calculation,
-                    mapping.outputs.output_type_for(output),
+                    mapping.outputs.output_type_for(output, mapping.type),
                 )
         if self.lifecycle.product_id:
             product_mapping = self.mapping_by_name.get(self.lifecycle.product_id.signal)
@@ -721,7 +718,7 @@ class AppConfig(StrictConfigModel):
         return [
             variable for mapping in self.mappings if mapping.outputs.product_data
             for variable in mapping.outputs.variables_for(
-                mapping.name, mapping.outputs.product_data, self.effective_spatial_offset(mapping),
+                mapping.name, mapping.type, mapping.outputs.product_data, self.effective_spatial_offset(mapping),
             )
         ]
 
@@ -730,7 +727,7 @@ class AppConfig(StrictConfigModel):
         return [
             variable for mapping in self.mappings
             for variable in mapping.outputs.variables_for(
-                mapping.name, mapping.outputs.process_data_time,
+                mapping.name, mapping.type, mapping.outputs.process_data_time,
             )
         ]
 

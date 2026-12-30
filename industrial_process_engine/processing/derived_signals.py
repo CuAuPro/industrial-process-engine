@@ -81,14 +81,14 @@ class DerivedSignalRegistry(Mapping[str, DerivedSignal]):
             if output_name in PRODUCT_DATA_COLUMNS:
                 raise ValueError(f"derived output collides with fixed data column: {output_name}")
             validate_aggregate(
-                name, value_type, output.calculation, output_config.output_type_for(output),
+                name, value_type, output.calculation, output_config.output_type_for(output, value_type),
             )
         for output in output_config.process_data_time:
             output_name = output.name or name
             if output_name in PROCESS_DATA_TIME_COLUMNS:
                 raise ValueError(f"derived output collides with fixed time-data column: {output_name}")
             validate_aggregate(
-                name, value_type, output.calculation, output_config.output_type_for(output),
+                name, value_type, output.calculation, output_config.output_type_for(output, value_type),
             )
 
         def decorator(derivation: DerivedSignalCalculator) -> DerivedSignalCalculator:
@@ -154,7 +154,7 @@ class DerivedSignalEngine:
         return [
             variable for signal in self.derived_signals.values()
             for variable in signal.outputs.variables_for(
-                signal.name, signal.outputs.product_data, signal.spatial_offset_m or 0.0,
+                signal.name, signal.value_type, signal.outputs.product_data, signal.spatial_offset_m or 0.0,
             )
         ]
 
@@ -163,7 +163,7 @@ class DerivedSignalEngine:
         return [
             variable for signal in self.derived_signals.values()
             for variable in signal.outputs.variables_for(
-                signal.name, signal.outputs.process_data_time,
+                signal.name, signal.value_type, signal.outputs.process_data_time,
             )
         ]
 

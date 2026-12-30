@@ -226,6 +226,9 @@ derived rules, late product-ID binding, position-reset sequencing and model rest
 
 ## Minimal YAML
 
+See the [full YAML configuration reference](README_ADVANCED.md#yaml-configuration-reference)
+for every setting, its default, and when it applies.
+
 ```yaml
 service:
   name: mill_engine
@@ -280,27 +283,15 @@ mappings:
     name: rolling_force
     type: float
     outputs:
-      output_type: double
       product_data:
         - {calculation: weighted_mean}
       process_data_time:
         - {calculation: max}
 ```
 
-One input is evaluated once and can feed both streams or several calculations in one
-stream. Omit an output `name` to reuse the input signal name; specify it only for multiple
-outputs or a deliberate rename. `outputs.output_type` is shared by its stream outputs;
-an individual output may override it when necessary. Supported calculations are
-`weighted_mean`, `first`, `last`, `min`, and `max`. Output names must be unique within
-each stream, but the same name may be used once in each stream.
-
-Numeric mappings may declare a `unit`. Supported symbols are `%`, `ratio`, `count`,
-`ms`, `s`, `min`, `h`, `mm`, `cm`, `m`, `mm/s`, `mm/min`, `cm/s`, `cm/min`, `m/s`,
-`m/min`, `rpm`, `°C`, `K`, `g`, `kg`, `t`, `kg/h`, `t/h`, `N`, `kN`, `MN`, `N/mm`,
-`kN/m`, `N·m`, `kN·m`, `Pa`, `kPa`, `MPa`, `bar`, `A`, `kA`, `V`, `kV`, `Hz`,
-`W`, `kW`, `MW`, `Wh`, `kWh`, `MWh`, `L`, `m³`, `L/min`, `m³/h`, `€`, `€/h`, and
-`€/t`. String and boolean mappings cannot have units. Speed tracking requires one of
-the six linear-speed units on its `speed_signal` mapping.
+One input can feed both streams or several calculations. The
+[mapping reference](README_ADVANCED.md#mappings) lists supported units,
+calculations, and storage types.
 
 `product_data.axis` is `distance` or `time`. `station` and `spatial_offset_m` apply only
 to distance-based product data. `process_data_time` is aligned to Unix time: a 10-second
@@ -445,6 +436,9 @@ signal definitions, and `GET /api/v1/snapshot` for the full live view. Poll
 are available at `GET /api/v1/diagnostics/events`. See the
 [process contract](PROCESS_CONTRACT.md) for configuration and integration.
 
+For the complete `overview:` YAML syntax and the fields supplied by
+`/api/v1/overview`, see [Factory overview](PROCESS_CONTRACT.md#factory-overview).
+
 - `GET /api/v1/status`
 - `GET /api/v1/runs/current`
 - `GET /api/v1/runs`
@@ -469,12 +463,10 @@ mappings:
      semantic: {category: context}}
 ```
 
-Change-only identity mappings can use `semantic: {category: context,
-stale_after_ms: null}` to retain state until explicitly replaced or cleared.
-Process-time `when` gates respect these per-signal freshness overrides; numeric
-aggregation still uses the stream timeout. Saved gate inputs must be observed
-again after restart. MQTT acquisition requires explicit clears and complete
-tracking replay; publisher health is separate from broker connectivity.
+See [Freshness](README_ADVANCED.md#freshness) for timeout precedence and a
+change-only lot example. Saved gate inputs must be observed again after restart.
+MQTT acquisition requires explicit clears and complete tracking replay.
+Publisher health is separate from broker connectivity.
 
 Snapshot `readings` contains each live signal once, keyed by normalized name,
 with value, observation timestamp, unit and quality. The catalog lists selected

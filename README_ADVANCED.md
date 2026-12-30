@@ -1,8 +1,7 @@
 # Industrial Process Engine: advanced configuration
 
-This document describes supported model, stream and processing combinations for version
-`0.1.1`. Configuration is strict: unknown keys are rejected. In particular, `line_id`,
-top-level `aggregation`, and mapping-level `aggregate` are not accepted.
+This document describes the IPE settings file and includes recipes for supported
+process models. Configuration is strict. IPE rejects unknown keys.
 
 ## Combination matrix
 
@@ -24,7 +23,18 @@ disabled. Product summaries still exist, so summary-only `cycle` and `transforma
 processes are valid. An enabled stream must have at least one mapping or Python-derived
 output after the engine composes configuration and application extensions.
 
-## Common document structure
+## YAML configuration reference
+
+The tables below cover the entire `config/settings.yaml` schema. Bracketed
+keys such as `stations[station_id]` identify user-named entries. Fields
+marked **required** apply when their containing section or list item is used.
+`null` means unset unless the field has its own behavior described below.
+
+[Service](#service) · [Process](#process) · [Overview](#overview) · [MQTT](#mqtt) ·
+[OPC UA](#opc-ua) · [Mappings](#mappings) · [Lifecycle](#lifecycle) ·
+[Tracking](#tracking) · [Spatial](#spatial) · [Streams](#streams) ·
+[Freshness](#freshness) · [QuestDB](#questdb) · [Local storage and retention](#local-storage-and-retention) ·
+[Environment variables](#environment-variables)
 
 ```yaml
 service:
@@ -51,21 +61,215 @@ mqtt:
 opcua:
   enabled: false
 
-questdb:
-  enabled: false
-  connection:
-    conf: "ws::addr=localhost:9000;auto_flush=off;"
-  product_summary_table: product_summary
-
 mappings: []
-lifecycle: {source: explicit}
-streams: {}
 ```
 
-When QuestDB is enabled, table names have no defaults and must be explicit for each
-active output: `product_summary_table` always, `product_data_table` when product data is
-enabled, `process_data_time_table` when process time is enabled, and
-`product_relation_table` only for transformation processes. Unused tables are not created.
+This is a minimal, offline, summary-only cycle configuration. Enable a connector
+and add mappings or lifecycle inputs to collect production data. See the
+[model recipes below](#cycle-batchfurnace) for examples with both history streams,
+tracking, and product events.
+
+### Service
+
+`service` is required. Its four required strings are `name` (service identifier),
+`title` (display label), `description` (what the instance observes), and
+`version` (the application's version, also shown by the API).
+
+### Process
+
+| Key under `process` | Default or requirement | Purpose |
+|---|---|---|
+| `id`, `model` | Both required | Stable asset ID and one of `cycle`, `continuous`, or `transformation` |
+| `membership`, `close_run` | Both required for `cycle` only | `single` or `multiple` workpieces, and closure on `last_product_exit` or `process_end` |
+| `source_id` | Process ID when omitted | Unique published source identifier when several IPE instances feed the same dashboard |
+| `product_kind` | `product` | Domain label such as `coil`, `plate`, or `piece` |
+| `stale_after_ms` | `null` | Default age limit for live signals, derived inputs, tracking and history. See [Freshness](#freshness) |
+| `clock_skew_tolerance_ms` | `600000` | Maximum future timestamp tolerance for live readings and derived inputs |
+| `operational_state`, `phase`, `step`, `recipe_id` | `null` | Bind process state to a signal, and phase, step, or recipe to a signal or product field. Speed tracking can supply motion state when no explicit state is bound |
+| `step_id`, `step_label` | `null` | Stable step identifier and display label. When set, the `step` binding can supply the occurrence |
+| `progress`, `step_progress` | `null` | Progress and ETA settings for the overall execution and current step, respectively |
+| `location_field`, `slot_field` | `null` | Registered product fields that supply a location ID and slot |
+| `stations`, `conditions` | `{}`, `[]` | Named stations with PieceID evidence, and a list of condition rules |
+
+| Nested key | Default or requirement | Purpose |
+|---|---|---|
+| A binding's `name`, `kind` | Name required; kind `signal` | Use a normalized signal name or select a registered product field with `kind: field` |
+| `progress.basis`, `progress.unit` | Required when configuring progress | `distance` uses `m`, `time` uses `s`, and `count` uses the caller's count label |
+| `progress.scope` | `execution` | Use `scope: step` under `step_progress`. Both sections accept the same fields |
+| `progress.completed` | `null`; required for `count` | Binding for work completed. Distance can use tracked position and time can use elapsed time |
+| `progress.target`, `progress.target_value` | `null` | Target binding or a positive constant. Use at most one |
+| `progress.rate`, `progress.rate_unit` | `null` | ETA rate binding and its unit. Supply them together. Units are `m/s`, `m/min`, `count/s`, or `count/min`; time progress uses elapsed and target time |
+| `progress.running_when` | `null` | Signal expression indicating when progress or its ETA can be evaluated as running |
+| `stations[station_id].piece_id` | Required per station | Subscribed string signal that identifies the piece at the station |
+| `stations[station_id].name`, `measurements`, `coverage_when` | `null`, `[]`, `null` | Display name, normalized measurements associated with this station, and optional signal expression confirming sensor coverage |
+| `conditions[].code`, `label`, `when` | Required per condition | Unique code, display label and activation expression. IPE reserves the `runtime.` prefix |
+| `conditions[].clear_when`, `debounce_ms` | `null`, `0` | Optional separate clear expression and minimum persistence in milliseconds |
+| `conditions[].severity`, `category` | `warning`, `process` | Severity is `info`, `warning`, or `error`. Category is `process`, `product`, `equipment`, `data`, or `runtime` |
+| `conditions[].location_id`, `measurement_ids` | `null`, `[]` | Location and measurement references attached to the condition |
+
+The [process contract](PROCESS_CONTRACT.md#recipes-progress-and-eta) explains
+how IPE publishes progress, state, station observations, and conditions.
+
+### Overview
+
+`overview` defaults to an empty map. Each entry is a group name and a list
+of mapped or derived signal names, such as `readings: [speed]`. The
+[Factory overview reference](PROCESS_CONTRACT.md#factory-overview) has the YAML
+example and lists the fields IPE supplies automatically.
+
+### MQTT
+
+| Key under `mqtt` | Default or requirement | Purpose |
+|---|---|---|
+| `enabled`, `payload_format` | `true`; format required even when disabled | Enable MQTT and select `value_array` or `flat` JSON |
+| `values_path`, `id_field`, `value_field`, `quality_field`, `item_timestamp_field` | `values`, `id`, `v`, `q`, `t` | Value-array item list path and keys within each item |
+| `envelope_timestamp_path`, `flat_timestamp_path` | `timestamp`, `Timestamp` | Envelope timestamp for a value array and timestamp for a flat payload |
+| `qos` | `1` | Subscription QoS, one of `0`, `1`, or `2` |
+| `connection.host`, `port`, `client_id` | `localhost`, `8883`, generated ID | Broker host, port, and MQTT session identity |
+| `connection.username`, `password` | `null` | Broker credentials |
+| `connection.keepalive`, `timeout`, `reconnect_min`, `reconnect_max` | `60`, `10`, `1`, `30` seconds | Keepalive, connection timeout, and reconnect delay range |
+| `connection.notification_capacity`, `max_inflight_messages`, `max_queued_messages` | `1000`, `1000`, `20000` | Incoming notification capacity and MQTT client outbound buffer limits |
+| `connection.tls`, `ca_file`, `cert_file`, `key_file`, `key_password` | `true`; files and password `null` | TLS, trust store, and optional client certificate and key |
+
+### OPC UA
+
+| Key under `opcua` | Default | Purpose |
+|---|---|---|
+| `enabled` | `false` | Enable the connection |
+| `publishing_interval_ms`, `sampling_interval_ms`, `queue_size` | `250`, `1000`, `1` | Requested publish interval, default per-item sample interval, and per-item notification queue size |
+| `connection.endpoint` | `opc.tcp://localhost:4840` | Server URL |
+| `connection.name`, `application_uri`, `application_name` | `default`, `urn:industrial-connect:client`, `industrial-connect` | Connection label and client application identity |
+| `connection.username`, `password` | `null` | Server credentials |
+| `connection.timeout`, `reconnect_interval`, `notification_capacity` | `10` s, `2` s, `1000` | Request timeout, reconnect cadence, and local notification capacity |
+| `connection.security_policy`, `security_mode` | `"None"`, `"None"` | Select the OPC UA policy and message security mode |
+| `connection.certificate`, `private_key`, `private_key_password`, `server_certificate` | `data/opcua/client-certificate.der`, `data/opcua/client-private-key.pem`, `null`, `null` | Client certificate and key paths, optional key password, and trusted server certificate path |
+| `connection.auto_generate_certificate`, `force_certificate_regeneration` | `true`, `false` | Secure-client certificate generation and optional forced renewal |
+
+### Mappings
+
+`mappings` is a required list. Each item describes one source signal. An
+empty list is valid for configurations that need no mapped inputs.
+
+| Key in one mapping | Default or requirement | Purpose |
+|---|---|---|
+| `source`, `name`, `type` | Required | `mqtt` or `opcua`, a unique normalized signal name, and `float`, `int`, `bool`, or `string` |
+| `topic`, `id` | Required for MQTT | Topic and source key or array item ID |
+| `node_id` | Required for OPC UA | Full server NodeId |
+| `subscribe`, `sampling_interval_ms` | OPC UA only; `true`, inherited interval | Set `subscribe: false` for on-demand reads. A per-item interval overrides `opcua.sampling_interval_ms` |
+| `unit` | `null` | Engineering unit for numeric inputs. Speed tracking uses it for conversion |
+| `required` | `false` | Reject a process start if its supplied start snapshot includes this signal with bad quality |
+| `true_event`, `false_event` | `null` | Emit a process or line event on a boolean edge. Product membership events use product topics or application commands |
+| `station`, `spatial_offset_m` | `null` | Named spatial station or numeric metre offset for distance attribution |
+| `semantic.category`, `unit`, `location_id`, `attribution` | Optional metadata | Category (`process`, `product`, `equipment`, `context`, `consumption`), display unit, location reference, and attribution (`process`, `direct_product`, `shared`, `spatial`, `allocated`) |
+| `semantic.stale_after_ms` | Inherit when omitted | Per-signal age limit. Explicit `null` disables age expiry for this signal |
+| `outputs.product_data`, `outputs.process_data_time` | `[]` | Calculation lists for the two history streams |
+| `outputs.output_type` | Inferred | Shared storage type for this signal's outputs |
+| Output item `calculation`, `name`, `output_type` | Calculation required; name inherits the signal name; type inherits or is inferred | Use `weighted_mean`, `first`, `last`, `min`, or `max`. Each stream needs unique output names |
+
+Numeric mapping units are `%`, `ratio`, `count`, `ms`, `s`, `min`, `h`,
+`mm`, `cm`, `m`, `mm/s`, `mm/min`, `cm/s`, `cm/min`, `m/s`, `m/min`,
+`rpm`, `°C`, `K`, `g`, `kg`, `t`, `kg/h`, `t/h`, `N`, `kN`, `MN`,
+`N/mm`, `kN/m`, `N·m`, `kN·m`, `Pa`, `kPa`, `MPa`, `bar`, `A`, `kA`,
+`V`, `kV`, `Hz`, `W`, `kW`, `MW`, `Wh`, `kWh`, `MWh`, `L`, `m³`,
+`L/min`, `m³/h`, `€`, `€/h`, and `€/t`. Speed tracking accepts the six
+linear-speed units.
+
+Storage types are `double`, `int`, `long`, `symbol`, `varchar`, and `char`.
+When no type is specified, `float` uses `double`, `int` uses `int`, and
+`string` and `bool` use `symbol`. An integer `weighted_mean` uses `double` so
+fractions survive. An individual `output_type` takes precedence over the shared
+setting. See [the stream example](#stream-output-syntax).
+
+### Lifecycle
+
+| Key under `lifecycle` | Default or requirement | Purpose |
+|---|---|---|
+| `source` | `derived` | Choose `explicit` input transitions, `derived` rules, `both`, or a registered Python `script` |
+| `product_id.signal` | `product_id` | Mapped string signal that identifies the product, when the `product_id` section is enabled |
+| `product_id.on_change`, `on_clear` | `null` | Event on a new ID or an ID clear. Both accept `PROCESS_END` or `PROCESS_ABORT`; change also accepts `PROCESS_START` |
+| `product_id.late_binding.enabled`, `start_on_position_reset` | `false`, `false` | Allow provisional IDs and optionally start provisionally on a direct product-scoped position reset |
+| `product_id.late_binding.placeholder_prefix`, `timeout_s`, `block_remote_sync` | `UNASSIGNED`, `null`, `true` | Provisional ID prefix, optional binding timeout, and sync block until identity is known. Enabled late binding requires the sync block |
+| `product_topics.enter_topic`, `exit_topic`, `abort_topic`, `update_topic` | Enter and exit required; other two `null` | MQTT product membership and update topics when `product_topics` is configured |
+| `product_topics.id`, `parent_ids` | `ProductId`, `ParentProductIds` | Payload keys for product ID and transformation parents |
+| `rules[].when`, `event` | Required per rule | Signal expression and event to emit. Rules support `PROCESS_START`, `PROCESS_END`, `PROCESS_ABORT`, `LINE_START`, and `LINE_STOP` |
+| `rules[].previous_when`, `debounce_ms` | `null`, `0` | Prior-state predicate or minimum time the condition must hold. Use at most one |
+| `rules[].only_when_idle`, `only_when_active`, `only_when_product_changed` | All `false` | Gate a rule by run state or a change in product identity |
+
+`product_id` and `product_topics` are unset by default. `rules` defaults to an
+empty list. See [lifecycle examples](#lifecycle-sources) for input order,
+rollover, and script behavior.
+
+### Tracking
+
+`tracking` is unset by default and is specific to continuous processes.
+An enabled distance stream requires it.
+
+| Key under `tracking` | Default | Purpose |
+|---|---|---|
+| `source`, `signal`, `speed_signal` | `direct`, `position`, `speed` | Read a position counter with `direct`, or integrate a speed signal with `speed` |
+| `reverse_policy` | `hold` | Reverse handling for product-relative tracking. `hold` waits to regain the previous forward position, `ignore` discards reverse contribution, and `lost` marks tracking lost |
+| `reset_ratio`, `reset_scope` | `null`, `product` | Detect a direct counter reset when the new reading falls to at most this fraction of the previous positive reading. Apply it per `product` or `segment` |
+| `segment_signal`, `segment_start` | `null`, `segment_change_and_position_reset` | Segment or pass signal and start policy. Other policies are `segment_change` and `position_reset`. Speed segments use `segment_change` |
+| `max_forward_jump_m`, `stopped_epsilon` | `10`, `0.000001` | Maximum plausible forward step and near-zero threshold for stopped movement |
+| `fallback_to_speed` | `false` | Estimate spatial transport from speed when direct tracking is unavailable |
+| `stale_after_ms` | Inherits `process.stale_after_ms` | Tracking-specific age limit |
+
+### Spatial
+
+`spatial` is unset by default and is specific to distance-windowed material
+flow. It describes station offsets along the line. Use `process.stations` for
+PieceID-based occupancy.
+
+| Key under `spatial` | Default or requirement | Purpose |
+|---|---|---|
+| `origin` | `process_entry` | Name of the zero-metre location |
+| `line_length_m` | Required | Tracked length from origin until a product's tail has left the line |
+| `stations[station_id].offset_m` | Required per station; station map defaults to `{}` | Nonnegative offset from the origin, no greater than the tracked length |
+
+### Streams
+
+| Section or key | Default or requirement | Purpose |
+|---|---|---|
+| `streams.product_data` | One-metre distance windows for `continuous`; otherwise disabled | Product-attributed history. Set `enabled: false` to collect product summaries alone |
+| `product_data.enabled`, `axis` | `true`, `distance` when defining the section | Enable product windows and choose `distance` or `time` |
+| `product_data.interval_m`, `interval_s` | Supply the one matching the enabled axis | Distance in metres or time in seconds per product window |
+| `product_data.segment_signal` | `null` | Optional subscribed integer segment signal for continuous time-based product windows |
+| `streams.process_data_time.enabled`, `interval_s` | `false`; interval required when enabled | Independent equipment history in wall-clock aligned buckets |
+| `process_data_time.when`, `hold_after_s` | `null`, `0` | Optional signal expression gating history and duration in seconds to keep logging after it goes false |
+| Either stream's `stale_after_ms` | Inherits `process.stale_after_ms` | Stream-specific age limit |
+
+### Freshness
+
+The applicable limit is the signal's explicit `semantic.stale_after_ms`, then
+the tracking or stream setting for that consumer, then `process.stale_after_ms`.
+Live readings and derived inputs use the signal override or process default.
+Omitting a field inherits the applicable default. Explicit `null` disables
+expiry by age. Bad quality, source unavailability, and explicit clears still
+apply. For example, SCL can use `process.stale_after_ms: 5000` for periodic
+measurements, with `semantic: {stale_after_ms: null}` on its change-only lot ID.
+The history calculations `first` and `last` hold good observations until
+changed or invalidated. Insufficient valid coverage can produce null readings
+and a `DATA_GAP` window.
+
+### QuestDB
+
+| Key under `questdb` | Default or requirement | Purpose |
+|---|---|---|
+| `enabled`, `connection.conf` | `false`, `ws::addr=localhost:9000;auto_flush=off;` | Enable synchronization and supply a native QWP `ws::` or `wss::` connection string |
+| `retry_interval_s`, `max_backoff_s` | `30`, `300` | Retry interval and maximum delay after failure |
+| `product_summary_table` | Required when QuestDB is enabled | Product summaries |
+| `product_data_table`, `process_data_time_table` | Required for their respective enabled streams when using QuestDB | Product windows and wall-clock buckets |
+| `product_relation_table` | Required for `transformation` when using QuestDB | Parent-child genealogy |
+
+Table names must be distinct. IPE creates tables for the enabled outputs.
+
+### Local storage and retention
+
+| Key | Default | Purpose |
+|---|---|---|
+| `storage.sqlite.database`, `storage.sqlite.timeout` | `data/l2.db`, `30` seconds | Path to the local SQLite database and lock wait timeout |
+| `local_retention.synced_days` | `7` | Retain completed synchronized records for this many days |
+| `local_retention.event_log_days` | `30` | Retain local operational and diagnostic events for this many days |
 
 ### Environment variables
 
@@ -87,6 +291,14 @@ are deployment controls. All industrial-connect connection fields can still be e
 overridden by their environment names for a deployment, but the `.env.example` does not
 repeat the YAML catalog. An old override takes precedence until removed.
 
+Connection overrides use the connector prefix and uppercase field name, for
+example `MQTT_HOST`, `OPCUA_ENDPOINT`, or `SQLITE_DATABASE`. Connection values
+can also reference an environment variable explicitly. Use `"${NAME}"` to require
+it, `"${NAME:-value}"` to supply a fallback, or `"${NAME:-}"` for an optional
+field. The `MQTT_ENABLED`, `OPCUA_ENABLED`, and `QUESTDB_ENABLED` overrides
+control the corresponding sections. `OPCUA_PUBLISHING_INTERVAL_MS`,
+`OPCUA_SAMPLING_INTERVAL_MS`, and `OPCUA_QUEUE_SIZE` override acquisition settings.
+
 Boolean values accept `1/0`, `true/false`, `yes/no`, or `on/off` (case-insensitive).
 `load_env()` reads `.env` beside the running entry-point script by default and preserves
 variables already present in the process environment. QuestDB table names are YAML-only
@@ -103,7 +315,6 @@ mappings:
     subscribe: true
     sampling_interval_ms: 100
     outputs:
-      output_type: double
       product_data:
         - {name: temperature_first, calculation: first}
         - {name: temperature_avg, calculation: weighted_mean}
@@ -113,16 +324,8 @@ mappings:
         - {name: temperature_max, calculation: max}
 ```
 
-Input types are `float`, `int`, `bool`, and `string`. Output types are `double`, `int`,
-`long`, `symbol`, `varchar`, and `char`. Numeric calculations and conversions are
-validated. Declare the common type once as `outputs.output_type`; an individual output
-may override it. Omitted output names reuse the input signal name; explicit names allow
-multiple outputs or renaming. Each output name is unique within its stream, but the same
-name may appear once in each independent table.
-
-Required signals participate in whole-window quality. Missing, bad-quality or stale
-required coverage makes the window `DATA_GAP`. A completely empty process-time bucket is
-still written, with all dynamic values `NULL`.
+See [Mappings](#mappings) for names, calculations, and type inference, and
+[Freshness](#freshness) for how IPE handles missing or stale coverage.
 
 ## Cycle: batch/furnace
 

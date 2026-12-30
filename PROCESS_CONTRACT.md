@@ -35,25 +35,33 @@ snapshot's `session_id`, `revision`, `generated_ts`, and `event_cursor`. Poll
 `/api/v1/events` with that cursor to catch transitions. The commissioning log
 is available at `/api/v1/diagnostics/events`.
 
-The overview includes process identity, model, state, current and downstream
-products, station presence, service health, and conditions. Products include
-recipe, position or slot, and progress or ETA where available.
-
-Select live measurements by defining named groups of normalized signals:
+The entire `overview:` YAML setting is a map of group names to lists of
+existing mapped or derived signal names. Omit it to use the standard response
+alone. Here is a small example using signals from SCL:
 
 ```yaml
 overview:
-  readings: [furnace_temperature_c]
-  meters: [natural_gas_meter_m3]
+  readings: [speed]
+  brush_loads: [brusher1_bot_load_act, brusher1_top_load_act]
 ```
 
-`readings` and `meters` appear as top-level JSON properties. Each maps the
-selected signal names to their value, unit, quality, and observation timestamp.
-Group names are open and can be chosen by the application, provided they do not
-collide with the standard overview fields. Without configured groups, the overview
-contains only its standard fields. The full snapshot includes all mapped and
-derived readings and per-product context, including allocated consumption where
-configured. The catalog describes each reading and its history.
+`readings` and `brush_loads` become top-level JSON properties. Each selected
+signal has a `value`, `unit`, `quality`, and `observed_ts`. Choose any nonblank
+group name that does not match a standard field below. Use each signal name at
+most once per group. `/api/v1/snapshot` already includes every mapped and derived
+signal under `readings`, including the raw PLC `lot` in SCL.
+
+| Standard response fields | What IPE supplies |
+|---|---|
+| `process` | Identity, label, model, product kind, motion or other process state, and current run and product references |
+| `products` | Current and downstream products, including tracked `product_id`, activity, location or position, recipe, [progress and ETA](#recipes-progress-and-eta) where available |
+| `material_presence` | Product presence by configured location |
+| `runtime`, `conditions` | Service and input health, and active or unknown conditions |
+| `contract_version`, `catalog_revision`, `source_id`, `session_id`, `revision`, `generated_ts`, `event_cursor` | Response version, source, timestamp, and event continuity |
+
+For SCL the tracked coil ID is `products[].product_id` and the ETA is
+`products[].completion.expected_finish_ts`. The service's `/docs` lists the
+standard response schema with nested fields.
 
 ## Live snapshot
 

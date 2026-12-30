@@ -15,12 +15,19 @@ def update(name, value, timestamp_ms, quality=True):
     return SignalUpdate(name, value, quality, timestamp_ms, name, "test")
 
 
-def test_registry_requires_complete_aggregation_declaration():
+def test_registry_infers_aggregate_output_type():
     signals = DerivedSignalRegistry()
-    with pytest.raises(ValueError, match="output_type"):
-        signals.register("power_kw", value_type="float", outputs={
-            "product_data": [{"name": "power_kw", "calculation": "weighted_mean"}],
-        })
+
+    @signals.register("power_kw", value_type="float", outputs={
+        "product_data": [{"calculation": "weighted_mean"}],
+        "process_data_time": [{"calculation": "max"}],
+    })
+    def power(state, timestamp_ms):
+        return 12.5
+
+    engine = DerivedSignalEngine(signals)
+    assert engine.aggregation_variables[0].output_type == "double"
+    assert engine.process_time_variables[0].output_type == "double"
 
 
 def test_derived_signal_is_typed_and_bad_result_invalidates_signal():

@@ -254,17 +254,45 @@ def test_aggregation_mapping_must_be_numeric(config_factory):
         type(config).model_validate(raw)
 
 
-def test_integer_input_can_be_stored_as_symbol(config_factory):
+@pytest.mark.parametrize(("signal_type", "calculation", "output_type"), [
+    ("float", "weighted_mean", "double"),
+    ("int", "weighted_mean", "double"),
+    ("int", "max", "int"),
+    ("string", "last", "symbol"),
+    ("bool", "last", "symbol"),
+])
+def test_outputs_infer_the_storage_type(config_factory, signal_type, calculation, output_type):
+    config = config_factory()
+    raw = config.model_dump()
+    raw["streams"]["process_data_time"] = {"enabled": True, "interval_s": 5}
+    raw["mappings"].append({
+        "source": "mqtt", "topic": "process", "id": "test", "name": "sample", "type": signal_type,
+        "outputs": {
+            "product_data": [{"calculation": calculation}],
+            "process_data_time": [{"calculation": calculation}],
+        },
+    })
+    validated = type(config).model_validate(raw)
+    assert validated.aggregation_storage_schema["sample"] == output_type
+    assert validated.process_time_storage_schema["sample"] == output_type
+
+
+def test_output_types_override_the_inferred_and_shared_types(config_factory):
     config = config_factory()
     raw = config.model_dump()
     raw["mappings"].append({
         "source": "mqtt", "topic": "process", "id": "recipe", "name": "recipe_code", "type": "int",
-        "outputs": {"product_data": [{
-            "name": "recipe_code", "calculation": "last", "output_type": "symbol",
-        }]},
+        "outputs": {
+            "output_type": "long",
+            "product_data": [
+                {"calculation": "last", "output_type": "symbol"},
+                {"name": "raw_code", "calculation": "first"},
+            ],
+        },
     })
     validated = type(config).model_validate(raw)
     assert validated.aggregation_storage_schema["recipe_code"] == "symbol"
+    assert validated.aggregation_storage_schema["raw_code"] == "long"
 
 
 def test_float_to_integer_output_requires_explicit_policy(config_factory):
